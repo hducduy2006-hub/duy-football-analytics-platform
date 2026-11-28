@@ -708,6 +708,18 @@ def _render_team_profile(team_name: str, catalog: dict, ui_lang: str) -> None:
     xg_str = f"{avg_xg:.2f} / {avg_xga:.2f}" if avg_xg > 0 else "N/A"
     form_label = "Phong độ gần nhất:" if ui_lang == "vi" else "Recent form:"
 
+    from injury_tracker import (
+        format_injury_badge_html,
+        get_player_injury_status,
+        get_team_injuries,
+        load_live_injuries_cache,
+    )
+
+    team_injuries = get_team_injuries(disp_name)
+    inj_upd_vn = str(load_live_injuries_cache(auto_refresh_if_stale=False).get("updated_vn") or "")
+    inj_kpi_color = "#FCA5A5" if team_injuries else "#34D399"
+    inj_kpi_border = "rgba(239,68,68,0.35)" if team_injuries else "rgba(16,185,129,0.28)"
+
     st.markdown(compact_html(f"""
     <div style="background:linear-gradient(135deg,#111827 0%,#0B1220 100%);border:1px solid rgba(56,189,248,0.28);border-radius:16px;padding:18px 20px;margin:8px 0 14px 0;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;">
@@ -737,6 +749,10 @@ def _render_team_profile(team_name: str, catalog: dict, ui_lang: str) -> None:
                 <div style="background:#0F172A;border:1px solid rgba(16,185,129,0.28);border-radius:10px;padding:8px 14px;text-align:center;min-width:110px;">
                     <div style="font-size:17px;font-weight:900;color:#34D399;">{xg_str}</div>
                     <div style="font-size:10.5px;color:#94A3B8;font-weight:600;">xG / xGA TB</div>
+                </div>
+                <div style="background:#0F172A;border:1px solid {inj_kpi_border};border-radius:10px;padding:8px 14px;text-align:center;min-width:92px;">
+                    <div style="font-size:17px;font-weight:900;color:{inj_kpi_color};">🩹 {len(team_injuries)}</div>
+                    <div style="font-size:10.5px;color:#94A3B8;font-weight:600;">Chấn thương</div>
                 </div>
             </div>
         </div>
@@ -804,6 +820,28 @@ def _render_team_profile(team_name: str, catalog: dict, ui_lang: str) -> None:
                     _jump_to_catalog_match(comp_p, m_p)
 
     with tab_sq:
+        if team_injuries:
+            inj_cards = ""
+            for p_in in team_injuries[:12]:
+                b_html = format_injury_badge_html(p_in, compact=False)
+                pos_in = f" ({p_in['pos']})" if p_in.get("pos") else ""
+                inj_cards += (
+                    f'<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid rgba(148,163,184,0.10);flex-wrap:wrap;">'
+                    f'<span style="font-size:13px;font-weight:800;color:#F8FAFC;">{html.escape(p_in["name"])}'
+                    f'<span style="color:#64748B;font-size:11px;font-weight:700;">{html.escape(pos_in)}</span></span>'
+                    f'<span>{b_html}</span>'
+                    f'</div>'
+                )
+            st.markdown(compact_html(f"""
+            <div style="background:rgba(239,68,68,0.06);border:1px solid rgba(239,68,68,0.32);border-radius:12px;padding:11px 14px;margin-bottom:12px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
+                    <span style="font-size:13.5px;font-weight:900;color:#FCA5A5;">🩹 Danh Sách Chấn Thương & Treo Giò Hiện Tại ({len(team_injuries)})</span>
+                    <span style="font-size:11px;color:#94A3B8;">Cập nhật 24/7: {html.escape(inj_upd_vn or "Live")}</span>
+                </div>
+                {inj_cards}
+            </div>
+            """), unsafe_allow_html=True)
+
         p_idx = get_player_search_index()
         ck = _clean_club_key(disp_name)
         squad = list(p_idx["by_club"].get(ck) or [])
@@ -829,12 +867,15 @@ def _render_team_profile(team_name: str, catalog: dict, ui_lang: str) -> None:
                         meta_bits.append(f"OVR {p_rec['ovr']}")
                     if p_rec.get("apps"):
                         meta_bits.append(f"{p_rec['apps']} trận")
+                    p_inj = get_player_injury_status(p_rec.get("full_name") or p_rec["name"], disp_name) if team_injuries else None
+                    inj_inline = f'<div style="margin-top:4px;">{format_injury_badge_html(p_inj, compact=True)}</div>' if p_inj else ""
                     st.markdown(compact_html(f"""
-                    <div style="background:#0E1420;border:1px solid rgba(148,163,184,0.14);border-radius:10px;padding:8px 10px;margin-bottom:4px;display:flex;align-items:center;gap:10px;">
+                    <div style="background:#0E1420;border:1px solid {'rgba(239,68,68,0.38)' if p_inj else 'rgba(148,163,184,0.14)'};border-radius:10px;padding:8px 10px;margin-bottom:4px;display:flex;align-items:center;gap:10px;">
                         {portrait}
                         <div style="min-width:0;flex:1;">
                             <div style="font-weight:800;font-size:13.5px;color:#F8FAFC;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{html.escape(p_rec['name'])}</div>
                             <div style="font-size:11.5px;color:#94A3B8;">{html.escape(' · '.join(meta_bits) or p_rec.get('source', ''))}</div>
+                            {inj_inline}
                         </div>
                     </div>
                     """), unsafe_allow_html=True)
@@ -922,6 +963,24 @@ def _render_player_profile(entity: dict, catalog: dict, ui_lang: str) -> None:
         </div>
     </div>
     """), unsafe_allow_html=True)
+
+    # Cảnh báo chấn thương / treo giò thời gian thực cho cầu thủ (nếu có)
+    from injury_tracker import format_injury_badge_html, get_player_injury_status, load_live_injuries_cache
+
+    pl_inj = get_player_injury_status(rec.get("full_name") or pname, club) or get_player_injury_status(pname, club)
+    if pl_inj:
+        _upd_s = str(load_live_injuries_cache(auto_refresh_if_stale=False).get("updated_vn") or "Live 24/7")
+        _ch = pl_inj.get("chance_pct")
+        _ch_txt = f" · Khả năng ra sân: {_ch}%" if _ch not in (None, "") else ""
+        st.markdown(compact_html(f"""
+        <div style="background:rgba(239,68,68,0.10);border:1px solid rgba(239,68,68,0.40);border-radius:12px;padding:10px 14px;margin:0 0 12px 0;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                {format_injury_badge_html(pl_inj, compact=False)}
+                <span style="font-size:12.5px;color:#E2E8F0;font-weight:700;">Nguồn: {html.escape(str(pl_inj.get('source') or 'Live'))}{html.escape(_ch_txt)}</span>
+            </div>
+            <span style="font-size:11px;color:#94A3B8;">Cập nhật 24/7: {html.escape(_upd_s)}</span>
+        </div>
+        """), unsafe_allow_html=True)
 
     # Clickable button to open Club Team Profile if present in catalog
     club_hits = search_teams(catalog, rec["club"], limit=1) if rec.get("club") else []

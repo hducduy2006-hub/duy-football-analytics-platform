@@ -2239,6 +2239,13 @@ def _render_dual_player_compare(
         pos1_badge = f" · {html.escape(r1['position'])}" if r1.get("position") else ""
         pos2_badge = f" · {html.escape(r2['position'])}" if r2.get("position") else ""
 
+        from injury_tracker import format_injury_badge_html, get_player_injury_status
+
+        inj1 = get_player_injury_status(r1.get("full_name") or r1["name"], r1.get("club", ""))
+        inj2 = get_player_injury_status(r2.get("full_name") or r2["name"], r2.get("club", ""))
+        inj1_html = f'<div style="margin-top:4px;">{format_injury_badge_html(inj1, compact=False)}</div>' if inj1 else ""
+        inj2_html = f'<div style="margin-top:4px;">{format_injury_badge_html(inj2, compact=False)}</div>' if inj2 else ""
+
         st.markdown(compact_html(f"""
         <div style="background:linear-gradient(135deg,#0E1523 0%,#131C2E 50%,#0E1523 100%);border:1px solid #243247;border-radius:12px;padding:12px 16px;margin:8px 0 10px 0;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
             <div style="display:flex;align-items:center;gap:12px;flex:1;min-width:220px;">
@@ -2248,6 +2255,7 @@ def _render_dual_player_compare(
                     <div style="display:flex;align-items:center;gap:6px;margin-top:3px;font-size:12px;color:#94A3B8;font-weight:700;">
                         {c1_logo}<span>{html.escape(r1['club'] or 'Tự do')}{pos1_badge}</span>
                     </div>
+                    {inj1_html}
                 </div>
                 <span style="margin-left:auto;background:rgba(56,189,248,0.16);border:1px solid #38BDF8;color:#7DD3FC;font-weight:900;font-size:13px;padding:4px 10px;border-radius:8px;">OVR {r1['ovr']}</span>
             </div>
@@ -2259,6 +2267,7 @@ def _render_dual_player_compare(
                     <div style="display:flex;align-items:center;justify-content:flex-end;gap:6px;margin-top:3px;font-size:12px;color:#94A3B8;font-weight:700;">
                         <span>{html.escape(r2['club'] or 'Tự do')}{pos2_badge}</span>{c2_logo}
                     </div>
+                    {inj2_html}
                 </div>
                 <span style="margin-right:auto;background:rgba(255,77,109,0.16);border:1px solid #FF4D6D;color:#FDA4AF;font-weight:900;font-size:13px;padding:4px 10px;border-radius:8px;">OVR {r2['ovr']}</span>
             </div>

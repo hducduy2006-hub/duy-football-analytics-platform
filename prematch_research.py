@@ -1576,6 +1576,82 @@ def render_single_upcoming_dossier(
                 fb_html += _render_comp_bar_html("Tỷ lệ Tài 2.5 bàn (%)", hf["o25_pct"], af["o25_pct"], f"{hf['o25_pct']:.0f}%", f"{af['o25_pct']:.0f}%")
                 st.markdown(fb_html, unsafe_allow_html=True)
 
+    # ---- KHỐI 3.5: TÌNH HÌNH CHẤN THƯƠNG & TREO GIÒ TRƯỚC TRẬN (LIVE 24/7) ----
+    from injury_tracker import (
+        compute_team_injury_severity,
+        format_injury_badge_html,
+        get_team_injuries,
+        load_live_injuries_cache,
+    )
+
+    _inj_cache = load_live_injuries_cache(auto_refresh_if_stale=True)
+    _inj_upd = str(_inj_cache.get("updated_vn") or "Tự động 24/7")
+    h_inj = get_team_injuries(ht)
+    a_inj = get_team_injuries(at)
+    h_sev = compute_team_injury_severity(h_inj)
+    a_sev = compute_team_injury_severity(a_inj)
+
+    with st.container(border=True):
+        st.markdown(
+            compact_html(f"""
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                <div style="font-size:15px;font-weight:900;color:#F8FAFC;">🩹 Chấn Thương & Treo Giò Trước Trận (Live 24/7)</div>
+                <div style="font-size:11.5px;color:#94A3B8;font-weight:700;">Cập nhật: <b style="color:#CBD5E1;">{html.escape(_inj_upd)}</b> · Official PL & SportsGambler</div>
+            </div>
+            """),
+            unsafe_allow_html=True,
+        )
+        if not h_inj and not a_inj:
+            st.markdown(
+                compact_html(f"""
+                <div style="background:#0E1420;border:1px solid rgba(16,185,129,0.28);border-radius:9px;padding:9px 12px;font-size:12.5px;color:#A7F3D0;">
+                    ✅ Chưa ghi nhận ca chấn thương hay treo giò mới nào cho <b>{html.escape(ht)}</b> và <b>{html.escape(at)}</b>.
+                </div>
+                """),
+                unsafe_allow_html=True,
+            )
+        else:
+            ci1, ci2 = st.columns(2, gap="medium")
+            for _col_i, _tnm, _ilist, _accent in [(ci1, ht, h_inj, "#38BDF8"), (ci2, at, a_inj, "#FF4D6D")]:
+                with _col_i:
+                    cnt_lbl = f"{len(_ilist)} vắng mặt/bỏ ngỏ" if _ilist else "Đầy đủ lực lượng"
+                    rows_html = ""
+                    if not _ilist:
+                        rows_html = '<div style="font-size:12px;color:#86EFAC;padding:6px 0;">✅ Không có ca chấn thương/treo giò nào được ghi nhận.</div>'
+                    else:
+                        for p_i in _ilist[:10]:
+                            badge_i = format_injury_badge_html(p_i, compact=True)
+                            pos_t = f" ({p_i['pos']})" if p_i.get("pos") else ""
+                            stat_t = ""
+                            if p_i.get("apps"):
+                                g_part = f" · {p_i['goals']}G" if p_i.get("goals") else ""
+                                a_part = f" {p_i['assists']}A" if p_i.get("assists") else ""
+                                stat_t = f" · {p_i['apps']} trận{g_part}{a_part}"
+                            reason_t = html.escape(str(p_i.get("reason") or ""))
+                            rows_html += (
+                                f'<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid rgba(148,163,184,0.10);">'
+                                f'<div style="min-width:0;flex:1;">'
+                                f'<div style="font-size:12.5px;font-weight:800;color:#F8FAFC;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{html.escape(p_i["name"])}<span style="color:#64748B;font-weight:700;font-size:11px;">{html.escape(pos_t)}</span></div>'
+                                f'<div style="font-size:11px;color:#94A3B8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{reason_t}{html.escape(stat_t)}</div>'
+                                f'</div>'
+                                f'<div>{badge_i}</div>'
+                                f'</div>'
+                            )
+                        if len(_ilist) > 10:
+                            rows_html += f'<div style="font-size:11px;color:#64748B;padding-top:4px;">+ {len(_ilist) - 10} cầu thủ khác...</div>'
+                    st.markdown(
+                        compact_html(f"""
+                        <div style="background:#0E1420;border:1px solid #243247;border-top:2.5px solid {_accent};border-radius:10px;padding:9px 12px;">
+                            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                                <span style="font-size:13px;font-weight:900;color:#F8FAFC;">{html.escape(_tnm)}</span>
+                                <span style="font-size:11px;font-weight:800;color:{_accent};">{cnt_lbl}</span>
+                            </div>
+                            {rows_html}
+                        </div>
+                        """),
+                        unsafe_allow_html=True,
+                    )
+
     # ---- KHỐI 4: 3 EXPANDER GỌN GÀNG (MỞ KHI CẦN ĐÀO SÂU — KHÔNG LÀM RỐI MÀN HÌNH!) ----
     with st.expander(f"📈 Phong Độ 10 Trận Gần Nhất, Biểu Đồ xG & Sân Nhà/Sân Khách ({ht} vs {at})", expanded=False):
         hf, af = pkg["home_form"], pkg["away_form"]
@@ -1621,6 +1697,24 @@ def render_single_upcoming_dossier(
                     st.markdown(f"- [{art['headline']}]({art['link']}) *({art['published']})*" if art.get("link") else f"- **{art['headline']}**")
 
     with st.expander("🎛️ Giả Lập Kịch Bản 'What-If' (Chấn Thương / Thời Tiết / Sân Trung Lập) & Lưu Dự Đoán", expanded=False):
+        if (h_sev["suggested_att_mod"] < 0 or h_sev["suggested_def_mod"] < 0 or a_sev["suggested_att_mod"] < 0 or a_sev["suggested_def_mod"] < 0):
+            def _apply_injury_whatif(_kp=key_prefix, _mid=pkg["match_id"], _hs=h_sev, _as=a_sev):
+                st.session_state[f"{_kp}_ha_{_mid}"] = _hs["suggested_att_mod"]
+                st.session_state[f"{_kp}_hd_{_mid}"] = _hs["suggested_def_mod"]
+                st.session_state[f"{_kp}_aa_{_mid}"] = _as["suggested_att_mod"]
+                st.session_state[f"{_kp}_ad_{_mid}"] = _as["suggested_def_mod"]
+
+            ic_txt, ic_btn = st.columns([2.8, 1.4])
+            ic_txt.caption(
+                f"🩹 Gợi ý từ danh sách chấn thương live: **{ht}** (Công `{h_sev['suggested_att_mod']}%`, Thủ `{h_sev['suggested_def_mod']}%`) · "
+                f"**{at}** (Công `{a_sev['suggested_att_mod']}%`, Thủ `{a_sev['suggested_def_mod']}%`)."
+            )
+            ic_btn.button(
+                "⚡ Áp dụng ảnh hưởng chấn thương",
+                key=f"{key_prefix}_apply_inj_{pkg['match_id']}",
+                width="stretch",
+                on_click=_apply_injury_whatif,
+            )
         sc1, sc2 = st.columns(2, gap="medium")
         h_att_mod = sc1.slider(f"🔵 Công {ht} (%):", -35, 35, 0, 5, key=f"{key_prefix}_ha_{pkg['match_id']}")
         h_def_mod = sc1.slider(f"🛡️ Thủ {ht} (%):", -35, 35, 0, 5, key=f"{key_prefix}_hd_{pkg['match_id']}")

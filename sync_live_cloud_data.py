@@ -697,11 +697,24 @@ def run_sync() -> dict:
         _atomic_write_json(ESPN_CACHE_JSON, payload)
         files_changed += 1
 
+    # 6. Sync real-time 13-league injuries & suspensions (Official PL FPL + SportsGambler)
+    inj_summary = {}
+    try:
+        from injury_tracker import sync_live_injuries
+
+        inj_summary = sync_live_injuries(save_to_disk=True) or {}
+        if inj_summary.get("changed"):
+            files_changed += 1
+    except Exception as _inj_err:
+        inj_summary = {"error": str(_inj_err)}
+
     summary = {
         "new_hist_matches": added_hist,
         "removed_upcoming": removed_upcoming,
         "standings_leagues": len(new_standings),
         "live_fixtures_total": len(merged_fixtures),
+        "injuries_players": inj_summary.get("total_players", 0),
+        "injuries_clubs": inj_summary.get("total_clubs", 0),
         "files_changed": files_changed,
     }
     print(json.dumps(summary, ensure_ascii=False))
