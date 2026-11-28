@@ -1433,7 +1433,7 @@ def render_single_upcoming_dossier(
     c_ai1, c_ai2 = st.columns([1.05, 1.05], gap="medium")
     with c_ai1:
         with st.container(border=True):
-            st.markdown("##### 🧠 Giải Thích AI: 6 Nhân Tố Quyết Định")
+            st.markdown("##### 🧠 6 Yếu Tố Quyết Định")
             drv = pkg["drivers"][::-1]
             y_f = [d["factor"] for d in drv]
             x_s = [d["score"] for d in drv]
@@ -1455,12 +1455,13 @@ def render_single_upcoming_dossier(
                 paper_bgcolor="#131A26", plot_bgcolor="#0E1420", font=dict(color="#E2E8F0", size=11),
             )
             st.plotly_chart(fig_drv, width="stretch", key=f"{key_prefix}_drv_{pkg['match_id']}")
-            for b in _generate_concise_ai_bullets(pkg):
-                st.markdown(f"- {b}")
+            with st.expander("📝 Nhận định chi tiết", expanded=False):
+                for b in _generate_concise_ai_bullets(pkg):
+                    st.markdown(f"- {b}")
 
     with c_ai2:
         with st.container(border=True):
-            st.markdown("##### 🔬 Đối Chiếu 4 Tầng Mô Hình & Kèo Thị Trường")
+            st.markdown("##### 🔬 Đối Chiếu Mô Hình")
             m_rows = [
                 {"Nguồn Mô Hình": "🧠 Opta Deep ML (55%)", "1 (Nhà)": f"{pkg['ml']['prob_H']:.1f}%", "X (Hòa)": f"{pkg['ml']['prob_D']:.1f}%", "2 (Khách)": f"{pkg['ml']['prob_A']:.1f}%"},
                 {"Nguồn Mô Hình": "📐 Dixon-Coles xG (25%)", "1 (Nhà)": f"{pkg['form_dc']['prob_H']:.1f}%", "X (Hòa)": f"{pkg['form_dc']['prob_D']:.1f}%", "2 (Khách)": f"{pkg['form_dc']['prob_A']:.1f}%"},
@@ -1494,7 +1495,7 @@ def render_single_upcoming_dossier(
     c_m1, c_m2 = st.columns([1.1, 1.0], gap="medium")
     with c_m1:
         with st.container(border=True):
-            st.markdown(f"##### 🎲 Ma Trận Tỷ Số Dixon-Coles 6×6 & Top 5 Tỷ Số")
+            st.markdown("##### 🎲 Ma Trận Tỷ Số 6×6")
             mat = dc["matrix_6x6"]
             fig_m = go.Figure(data=go.Heatmap(
                 z=mat,
@@ -1520,7 +1521,7 @@ def render_single_upcoming_dossier(
 
     with c_m2:
         with st.container(border=True):
-            st.markdown("##### ⚔️ Sức Mạnh 4 Tuyến & Radar Chiến Thuật 8 Trục")
+            st.markdown("##### ⚔️ 4 Tuyến & Radar")
             if r is not None and "home_avg_fwd_panna" in r.index and pd.notna(r.get("home_avg_fwd_panna")):
                 z_items = [
                     ("🧤 GK", _safe_float(r.get("home_gk_panna")), _safe_float(r.get("away_gk_panna"))),
@@ -1595,8 +1596,8 @@ def render_single_upcoming_dossier(
         st.markdown(
             compact_html(f"""
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-                <div style="font-size:15px;font-weight:900;color:#F8FAFC;">🩹 Chấn Thương & Treo Giò Trước Trận (Live 24/7)</div>
-                <div style="font-size:11.5px;color:#94A3B8;font-weight:700;">Cập nhật: <b style="color:#CBD5E1;">{html.escape(_inj_upd)}</b> · Official PL & SportsGambler</div>
+                <div style="font-size:15px;font-weight:900;color:#F8FAFC;">🩹 Chấn thương & Treo giò</div>
+                <div style="font-size:11.5px;color:#94A3B8;font-weight:700;">Cập nhật {html.escape(_inj_upd)}</div>
             </div>
             """),
             unsafe_allow_html=True,
@@ -1605,7 +1606,7 @@ def render_single_upcoming_dossier(
             st.markdown(
                 compact_html(f"""
                 <div style="background:#0E1420;border:1px solid rgba(16,185,129,0.28);border-radius:9px;padding:9px 12px;font-size:12.5px;color:#A7F3D0;">
-                    ✅ Chưa ghi nhận ca chấn thương hay treo giò mới nào cho <b>{html.escape(ht)}</b> và <b>{html.escape(at)}</b>.
+                    ✅ Hai đội đầy đủ lực lượng.
                 </div>
                 """),
                 unsafe_allow_html=True,
@@ -1614,12 +1615,12 @@ def render_single_upcoming_dossier(
             ci1, ci2 = st.columns(2, gap="medium")
             for _col_i, _tnm, _ilist, _accent in [(ci1, ht, h_inj, "#38BDF8"), (ci2, at, a_inj, "#FF4D6D")]:
                 with _col_i:
-                    cnt_lbl = f"{len(_ilist)} vắng mặt/bỏ ngỏ" if _ilist else "Đầy đủ lực lượng"
+                    cnt_lbl = f"{len(_ilist)} vắng" if _ilist else "Đủ quân"
                     rows_html = ""
                     if not _ilist:
-                        rows_html = '<div style="font-size:12px;color:#86EFAC;padding:6px 0;">✅ Không có ca chấn thương/treo giò nào được ghi nhận.</div>'
+                        rows_html = '<div style="font-size:12px;color:#86EFAC;padding:6px 0;">✅ Đầy đủ lực lượng</div>'
                     else:
-                        for p_i in _ilist[:10]:
+                        for p_i in _ilist[:5]:
                             badge_i = format_injury_badge_html(p_i, compact=True)
                             pos_t = f" ({p_i['pos']})" if p_i.get("pos") else ""
                             stat_t = ""
@@ -1637,8 +1638,8 @@ def render_single_upcoming_dossier(
                                 f'<div>{badge_i}</div>'
                                 f'</div>'
                             )
-                        if len(_ilist) > 10:
-                            rows_html += f'<div style="font-size:11px;color:#64748B;padding-top:4px;">+ {len(_ilist) - 10} cầu thủ khác...</div>'
+                        if len(_ilist) > 5:
+                            rows_html += f'<div style="font-size:11px;color:#64748B;padding-top:4px;">+ {len(_ilist) - 5} cầu thủ khác</div>'
                     st.markdown(
                         compact_html(f"""
                         <div style="background:#0E1420;border:1px solid #243247;border-top:2.5px solid {_accent};border-radius:10px;padding:9px 12px;">
@@ -1653,12 +1654,12 @@ def render_single_upcoming_dossier(
                     )
 
     # ---- KHỐI 4: 3 EXPANDER GỌN GÀNG (MỞ KHI CẦN ĐÀO SÂU — KHÔNG LÀM RỐI MÀN HÌNH!) ----
-    with st.expander(f"📈 Phong Độ 10 Trận Gần Nhất, Biểu Đồ xG & Sân Nhà/Sân Khách ({ht} vs {at})", expanded=False):
+    with st.expander("📈 Phong độ & xG", expanded=False):
         hf, af = pkg["home_form"], pkg["away_form"]
         cf1, cf2 = st.columns(2, gap="medium")
         for col_f, t_nm, f_obj, accent in [(cf1, ht, hf, "#38BDF8"), (cf2, at, af, "#FF4D6D")]:
             with col_f:
-                st.markdown(f"**{t_nm}** — `{f_obj['ppg']} đ/trận` · Ghi `{f_obj['gf_pg']}` (xG `{f_obj['xg_pg']}`, chênh `{f_obj['finishing_diff']:+.2f}`) · Thủng `{f_obj['ga_pg']}` (xGA `{f_obj['xga_pg']}`)")
+                st.markdown(f"**{t_nm}** · {f_obj['ppg']} đ/trận · xG {f_obj['xg_pg']} · xGA {f_obj['xga_pg']}")
                 rdf = f_obj["rows"]
                 if not rdf.empty:
                     xg_chr = rdf.iloc[::-1].dropna(subset=["xg", "xga"])
@@ -1673,7 +1674,7 @@ def render_single_upcoming_dossier(
                 else:
                     st.info("Chưa có dữ liệu 10 trận gần đây.")
 
-    with st.expander(f"🤝 Lịch Sử Đối Đầu (H2H), Ngôi Sao 2026/27 & Tin Trước Trận", expanded=False):
+    with st.expander("🤝 Đối đầu & Tin tức", expanded=False):
         h2h = pkg["h2h"]
         if h2h["matches"].empty:
             st.caption(f"Chưa có dữ liệu đối đầu gần đây giữa {ht} và {at}.")
@@ -1696,7 +1697,7 @@ def render_single_upcoming_dossier(
                 for art in pkg["news"]:
                     st.markdown(f"- [{art['headline']}]({art['link']}) *({art['published']})*" if art.get("link") else f"- **{art['headline']}**")
 
-    with st.expander("🎛️ Giả Lập Kịch Bản 'What-If' (Chấn Thương / Thời Tiết / Sân Trung Lập) & Lưu Dự Đoán", expanded=False):
+    with st.expander("🎛️ Giả lập & Lưu dự đoán", expanded=False):
         if (h_sev["suggested_att_mod"] < 0 or h_sev["suggested_def_mod"] < 0 or a_sev["suggested_att_mod"] < 0 or a_sev["suggested_def_mod"] < 0):
             def _apply_injury_whatif(_kp=key_prefix, _mid=pkg["match_id"], _hs=h_sev, _as=a_sev):
                 st.session_state[f"{_kp}_ha_{_mid}"] = _hs["suggested_att_mod"]
@@ -1706,11 +1707,11 @@ def render_single_upcoming_dossier(
 
             ic_txt, ic_btn = st.columns([2.8, 1.4])
             ic_txt.caption(
-                f"🩹 Gợi ý từ danh sách chấn thương live: **{ht}** (Công `{h_sev['suggested_att_mod']}%`, Thủ `{h_sev['suggested_def_mod']}%`) · "
-                f"**{at}** (Công `{a_sev['suggested_att_mod']}%`, Thủ `{a_sev['suggested_def_mod']}%`)."
+                f"🩹 **{ht}** công {h_sev['suggested_att_mod']}% / thủ {h_sev['suggested_def_mod']}% · "
+                f"**{at}** công {a_sev['suggested_att_mod']}% / thủ {a_sev['suggested_def_mod']}%"
             )
             ic_btn.button(
-                "⚡ Áp dụng ảnh hưởng chấn thương",
+                "⚡ Áp dụng chấn thương",
                 key=f"{key_prefix}_apply_inj_{pkg['match_id']}",
                 width="stretch",
                 on_click=_apply_injury_whatif,
@@ -1763,8 +1764,8 @@ def render_prematch_research_workspace(
 
     hl, hr = st.columns([4.0, 1.2])
     with hl:
-        st.markdown("### 🔮 Trung Tâm AI Phân Tích & Dự Đoán Trận Đấu")
-        st.caption(f"📚 **{len(up_df):,} trận trong lịch (13 giải)** · **{len(hist_df):,} trận lịch sử xG/Elo** · Live ESPN: `{espn_cache.get('updated_utc') or 'Cache'}`")
+        st.markdown("### 🔮 Trung Tâm AI & Dự Đoán")
+        st.caption(f"{len(up_df):,} trận sắp đá · 13 giải")
     with hr:
         if st.button("🔄 Đồng bộ Live", width="stretch", key="btn_sync_espn_live"):
             with st.spinner("Đang cập nhật kèo, tỷ số & lịch Live từ ESPN..."):
@@ -1868,7 +1869,7 @@ def render_prematch_research_workspace(
                 sub = sub[(sub["match_date"] >= min_d) & (sub["match_date"] <= max_d)]
 
             if sub.empty:
-                st.info("Không có trận chưa đá nào trong khoảng thời gian này — hãy chọn **30 ngày tới** hoặc **Toàn mùa**.")
+                st.info("Không có trận nào trong khoảng này.")
             else:
                 sub = sub.reset_index(drop=True)
                 mids = sub["match_id"].astype(str).tolist()
@@ -1886,7 +1887,7 @@ def render_prematch_research_workspace(
                     st.session_state["pm_match_pick"] = str(jump_uid)
                 if "pm_match_pick" not in st.session_state or st.session_state["pm_match_pick"] not in mids:
                     st.session_state["pm_match_pick"] = mids[0]
-                picked_mid = st.selectbox(f"⚽ Chọn trận chưa diễn ra ({len(mids)} trận · gõ tên đội để tìm):", mids, format_func=_fmt_m, key="pm_match_pick")
+                picked_mid = st.selectbox(f"⚽ Chọn trận ({len(mids)})", mids, format_func=_fmt_m, key="pm_match_pick")
 
                 pkg = build_prematch_research_package(mid_map[picked_mid], hist_df, espn_cache, fetch_live_intel=True)
                 render_single_upcoming_dossier(pkg, save_pred_fn=save_pred_fn, get_pred_fn=get_pred_fn, auth_user=auth_user, key_prefix="pm_main")
@@ -1969,7 +1970,7 @@ def render_prematch_research_workspace(
                 else:
                     top_s = sdf.head(18).reset_index(drop=True)
                     st.dataframe(top_s[["Ngày", "Giải", "Cặp Đấu", "xG", "1 / X / 2", "Tài 2.5", "BTTS", "Tỷ Số #1", "Value Edge"]], width="stretch", hide_index=True)
-                    st.caption("⚡ Bấm vào bất kỳ trận nổi bật nào dưới đây để mở hồ sơ AI đầy đủ:")
+                    st.caption("⚡ Trận nổi bật")
                     b_cols = st.columns(3, gap="small")
                     for idx_b, br in top_s.head(6).iterrows():
                         with b_cols[idx_b % 3]:
@@ -1981,7 +1982,7 @@ def render_prematch_research_workspace(
     # ---------- TAB 3: CUSTOM MATCHUP AI (250+ CLUBS & NATIONAL TEAMS) ----------
     if tab_custom.open:
         with tab_custom:
-            st.caption("Ghép bất kỳ 2 CLB Châu Âu hoặc Đội tuyển Quốc gia nào để chạy mô hình AI đầy đủ (Elo + Dixon-Coles xG + Key Drivers + H2H + What-If).")
+            st.caption("Chọn 2 đội bất kỳ để AI dự đoán.")
             rec_s = hist_df[hist_df["season"].isin(["2026-2027", "2025-2026"])] if not hist_df.empty else pd.DataFrame()
             teams_pool = sorted(set(rec_s["home_team"].dropna().astype(str)) | set(rec_s["away_team"].dropna().astype(str))) if not rec_s.empty else ["Manchester City", "Arsenal", "Real Madrid", "Barcelona", "Bayern Munich", "Liverpool", "PSG", "Inter Milan"]
 

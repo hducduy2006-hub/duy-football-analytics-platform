@@ -482,11 +482,11 @@ def load_opta_ucl_match_bundle(match_meta: dict, sample_dir: str):
 _I18N = {
     "vi": {
         "nav_title": "ĐIỀU HƯỚNG",
-        "ws_today": "📅  Lịch Đấu Hôm Nay",
-        "ws_match": "🏟️  Phân Tích Trận Đấu",
-        "ws_prematch": "🔮  Trung Tâm AI & Dự Đoán",
-        "ws_hub": "🏆  Bảng Xếp Hạng & Lịch Đấu",
-        "ws_live": "📡  Trực Tiếp & Tiện Ích",
+        "ws_today": "📅  Lịch Hôm Nay",
+        "ws_match": "🏟️  Phân Tích Trận",
+        "ws_prematch": "🔮  Dự Đoán AI",
+        "ws_hub": "🏆  BXH & Lịch Đấu",
+        "ws_live": "📡  Trực Tiếp & So Sánh",
         "search_placeholder": "Nhập tên đội, cầu thủ, giải đấu...",
         "tab_lineup": "Đội Hình",
         "tab_stats": "Thống Kê",
@@ -1121,7 +1121,7 @@ def render_match_action_bar(
 
     with c4:
         with st.popover(tr("export_btn", lang), width="stretch"):
-            st.markdown("**📥 Xuất dữ liệu phân tích mở (Tạo tức thì khi bấm tải):**")
+            st.markdown("**📥 Xuất dữ liệu**")
 
             def _build_players_export_df():
                 return pd.DataFrame([
@@ -1219,7 +1219,7 @@ def render_attack_momentum_and_defense(match_events: pd.DataFrame, current_match
     minutes_x = list(range(1, max_m + 1))
     colors = ["#38BDF8" if v >= 0 else "#FF4D6D" for v in norm_mom]
 
-    st.markdown("#### 🌊 Biểu Đồ Sóng Áp Lực Thế Trận Theo Phút (Attack Momentum)")
+    st.markdown("#### 🌊 Áp lực theo phút")
     with st.container(border=True):
         fig_mom = go.Figure()
         fig_mom.add_trace(go.Bar(
@@ -1315,7 +1315,7 @@ def render_attack_momentum_and_defense(match_events: pd.DataFrame, current_match
         h_xg_sh = round(h_xg_tot / max(1, len(h_sh)), 3) if not h_sh.empty else 0.0
         a_xg_sh = round(a_xg_tot / max(1, len(a_sh)), 3) if not a_sh.empty else 0.0
 
-        st.markdown("#### 🔬 Chỉ Số Chiến Thuật Chuyên Sâu (Opta Analyst · FotMob · Understat Pro Metrics)")
+        st.markdown("#### 🔬 Chỉ số chiến thuật")
         adv_cols = st.columns(4, gap="small")
         adv_cards = [
             ("📐 Field Tilt (Áp Đặt 1/3 Cuối)", f"{h_ft}%", f"{a_ft}%", "Tỷ lệ kiểm soát khu vực tấn công"),
@@ -1516,7 +1516,7 @@ def render_match_ai_timeline_news_tab(match_events: pd.DataFrame, current_match:
             if dom_p < 55 else f"🎯 {dom_t} kém may mắn khi chỉ hòa dù áp đảo cơ hội (Xác suất thắng theo xG: {dom_p:.1f}%)"
         )
 
-    st.markdown("#### 🤖 Đánh Giá AI Hậu Trận (Monte Carlo 10.000 Kịch Bản xG)")
+    st.markdown("#### 🤖 AI đánh giá sau trận")
     with st.container(border=True):
         st.markdown(compact_html(f"""
         <div style="background:#0E1420;border:1px solid {verdict_c};border-left:4px solid {verdict_c};border-radius:10px;padding:9px 14px;margin-bottom:12px;color:#F8FAFC;font-size:13px;font-weight:800;">
@@ -1549,7 +1549,7 @@ def render_match_ai_timeline_news_tab(match_events: pd.DataFrame, current_match:
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;">{score_pills}</div>
         """), unsafe_allow_html=True)
 
-        with st.expander("📝 Lưu dự đoán & nhận định cá nhân của bạn vào CSDL SQLite"):
+        with st.expander("📝 Lưu nhận định"):
             curr_user = (st.session_state.get("auth_user") or {}).get("username", "demo")
             saved_p = get_user_prediction(curr_user, mid)
             pc1, pc2, pc3, pc4 = st.columns([1, 1, 2.5, 1.2])
@@ -1770,7 +1770,7 @@ def _render_live_single_match_body(current_match: dict, match_events: pd.DataFra
     """), unsafe_allow_html=True)
 
     live_feed = build_live_commentary_feed(match_events, current_match, max_minute=minute_now)
-    st.markdown(f"##### 🎙️ Bình luận trực tiếp tính đến phút {minute_now}′ ({len(live_feed)} sự kiện)")
+    st.markdown(f"##### 🎙️ Bình luận · phút {minute_now}′")
     rows_c = "".join(
         compact_html(f"""
         <div style="display:flex;gap:10px;align-items:center;background:#131A26;border:1px solid #243247;border-left:3.5px solid {it['color']};border-radius:8px;padding:7px 11px;">
@@ -2079,8 +2079,8 @@ def _render_dual_player_compare(
 ):
     """So sánh 2 cầu thủ bất kỳ: Tìm kiếm toàn cầu 25.000+ cầu thủ HOẶC lọc nhanh trong trận đang chọn."""
     bar_fn = render_stat_bar_fn or _fallback_compare_stat_bar
-    mode_global = "🌍 Tìm & So sánh mọi cầu thủ (25.000+)"
-    mode_match = "🏟️ Cầu thủ trong trận đang chọn"
+    mode_global = "🌍 Mọi cầu thủ"
+    mode_match = "🏟️ Trong trận này"
     cmp_mode = st.radio(
         "Chế độ so sánh:",
         [mode_global, mode_match],
@@ -2147,17 +2147,15 @@ def _render_dual_player_compare(
 
         with cc1:
             q1 = st.text_input(
-                "🔍 Tìm Cầu thủ 1 (tên hoặc CLB):",
-                placeholder="VD: Mbappe, Yamal, Messi, Real Madrid...",
+                "🔵 Cầu thủ 1",
+                placeholder="Gõ tên hoặc CLB...",
                 key=f"{key_prefix}_q1",
             )
             q1_s = q1.strip()
             cands1 = search_players(q1_s, limit=25) if q1_s else top_stars
             if q1_s:
-                if cands1:
-                    st.caption(f"Tìm thấy {len(cands1)} kết quả cho '{q1_s}'")
-                else:
-                    st.warning(f"Không tìm thấy cầu thủ nào khớp '{q1_s}'. Hãy thử gõ tên không dấu hoặc tên CLB.")
+                if not cands1:
+                    st.warning(f"Không tìm thấy '{q1_s}'.")
 
             sel1_id = None
             if cands1:
@@ -2170,7 +2168,7 @@ def _render_dual_player_compare(
                     def1 = next((c["id"] for c in cands1 if "mbapp" in _ascii_key(c["name"])), opts1[0])
                     st.session_state[f"{key_prefix}_sel1"] = def1
                 sel1_id = st.selectbox(
-                    "🔵 Chọn Cầu thủ 1:",
+                    "Chọn cầu thủ 1",
                     opts1,
                     format_func=lambda pid: (
                         f"{by_id[pid]['name']} ({by_id[pid]['club'] or 'Tự do'} • OVR {by_id[pid]['ovr']}"
@@ -2178,21 +2176,20 @@ def _render_dual_player_compare(
                         + ")"
                     ),
                     key=f"{key_prefix}_sel1",
+                    label_visibility="collapsed",
                 )
 
         with cc2:
             q2 = st.text_input(
-                "🔍 Tìm Cầu thủ 2 (tên hoặc CLB):",
-                placeholder="VD: Haaland, Salah, Ronaldo, Arsenal...",
+                "🔴 Cầu thủ 2",
+                placeholder="Gõ tên hoặc CLB...",
                 key=f"{key_prefix}_q2",
             )
             q2_s = q2.strip()
             cands2 = search_players(q2_s, limit=25) if q2_s else top_stars
             if q2_s:
-                if cands2:
-                    st.caption(f"Tìm thấy {len(cands2)} kết quả cho '{q2_s}'")
-                else:
-                    st.warning(f"Không tìm thấy cầu thủ nào khớp '{q2_s}'. Hãy thử gõ tên không dấu hoặc tên CLB.")
+                if not cands2:
+                    st.warning(f"Không tìm thấy '{q2_s}'.")
 
             sel2_id = None
             if cands2:
@@ -2208,7 +2205,7 @@ def _render_dual_player_compare(
                     )
                     st.session_state[f"{key_prefix}_sel2"] = def2
                 sel2_id = st.selectbox(
-                    "🔴 Chọn Cầu thủ 2:",
+                    "Chọn cầu thủ 2",
                     opts2,
                     format_func=lambda pid: (
                         f"{by_id[pid]['name']} ({by_id[pid]['club'] or 'Tự do'} • OVR {by_id[pid]['ovr']}"
@@ -2216,6 +2213,7 @@ def _render_dual_player_compare(
                         + ")"
                     ),
                     key=f"{key_prefix}_sel2",
+                    label_visibility="collapsed",
                 )
 
         if not sel1_id or not sel2_id or sel1_id not in by_id or sel2_id not in by_id:
@@ -2283,7 +2281,7 @@ def _render_dual_player_compare(
         col_rad, col_bars = st.columns([1.05, 1.15], gap="medium")
         with col_rad:
             with st.container(border=True):
-                st.markdown(f"##### 🕸️ Radar Đối Đầu: {r1['name']} vs {r2['name']}")
+                st.markdown("##### 🕸️ Radar")
                 axes = rad1["axes"] + [rad1["axes"][0]]
                 fig_cmp = go.Figure()
                 fig_cmp.add_trace(go.Scatterpolar(
@@ -2318,7 +2316,7 @@ def _render_dual_player_compare(
 
         with col_bars:
             with st.container(border=True):
-                st.markdown("##### 📊 Đối Chiếu Chỉ Số Tổng Thể")
+                st.markdown("##### 📊 Chỉ số")
                 b_html = ""
                 b_html += bar_fn("Chỉ số tổng thể (OVR)", r1["ovr"], r2["ovr"], f"{r1['ovr']}", f"{r2['ovr']}")
                 for ax_lbl, v1, v2 in zip(rad1["axes"], rad1["values"], rad2["values"]):
@@ -2330,13 +2328,13 @@ def _render_dual_player_compare(
                 if f1 and f2 and f1.get("Value_M") and f2.get("Value_M"):
                     b_html += bar_fn("Định giá FIFA", f1.get("Value_M", 1), f2.get("Value_M", 1), str(f1.get("Value", "N/A")), str(f2.get("Value", "N/A")))
                 st.markdown(b_html, unsafe_allow_html=True)
-                st.caption(f"Nguồn: {r1.get('source', 'EA FC 26/27')} & {r2.get('source', 'EA FC 26/27')} · Opta 25/27 & UCL · FIFA DB")
+                st.caption("Nguồn: EA FC · Opta · FIFA")
         return
 
     # Mode 2: So sánh cầu thủ trong trận đang chọn (vẫn giữ thanh tìm kiếm lọc nhanh)
     players_list = all_selectable_players or []
     if len(players_list) < 2:
-        st.info("Trận đang chọn ở thanh bên trái chưa có dữ liệu đội hình chi tiết. Bạn có thể dùng chế độ '🌍 Tìm & So sánh mọi cầu thủ (25.000+)' ở trên hoặc chọn một trận đã đấu.")
+        st.info("Trận này chưa có đội hình. Hãy dùng chế độ 🌍 Mọi cầu thủ.")
         return
 
     p_map = {p["name"]: p for p in players_list}
@@ -2359,13 +2357,13 @@ def _render_dual_player_compare(
     cc1, cc2 = st.columns(2, gap="medium")
     with cc1:
         mq1 = st.text_input(
-            "🔍 Tìm Cầu thủ 1 trong trận:",
-            placeholder="Gõ tên, đội bóng hoặc vị trí...",
+            "🔍 Cầu thủ 1",
+            placeholder="Gõ tên, đội, vị trí...",
             key=f"{key_prefix}_mq1_{mid}",
         )
         flt1 = _filter_match_players(mq1)
         if mq1.strip() and not flt1:
-            st.warning(f"Không tìm thấy cầu thủ nào trong trận khớp '{mq1.strip()}'.")
+            st.warning(f"Không tìm thấy '{mq1.strip()}'.")
         p1_key = None
         if flt1:
             last_mq1 = st.session_state.get(f"{key_prefix}_last_mq1_{mid}", "")
@@ -2383,13 +2381,13 @@ def _render_dual_player_compare(
 
     with cc2:
         mq2 = st.text_input(
-            "🔍 Tìm Cầu thủ 2 trong trận:",
-            placeholder="Gõ tên, đội bóng hoặc vị trí...",
+            "🔍 Cầu thủ 2",
+            placeholder="Gõ tên, đội, vị trí...",
             key=f"{key_prefix}_mq2_{mid}",
         )
         flt2 = _filter_match_players(mq2)
         if mq2.strip() and not flt2:
-            st.warning(f"Không tìm thấy cầu thủ nào trong trận khớp '{mq2.strip()}'.")
+            st.warning(f"Không tìm thấy '{mq2.strip()}'.")
         p2_key = None
         if flt2:
             last_mq2 = st.session_state.get(f"{key_prefix}_last_mq2_{mid}", "")
@@ -2448,7 +2446,7 @@ def _render_dual_player_compare(
     col_rad, col_bars = st.columns([1.05, 1.15], gap="medium")
     with col_rad:
         with st.container(border=True):
-            st.markdown(f"##### 🕸️ Biểu Đồ Radar Đối Đầu: {p1['display_name']} vs {p2['display_name']}")
+            st.markdown("##### 🕸️ Radar")
             fig_cmp = go.Figure()
             fig_cmp.add_trace(go.Scatterpolar(r=r1["values"] + [r1["values"][0]], theta=axes, fill="toself", fillcolor="rgba(56,189,248,0.26)", line=dict(color="#38BDF8", width=2.6), name=f"{p1['display_name']} ({p1['team_name']})"))
             fig_cmp.add_trace(go.Scatterpolar(r=r2["values"] + [r2["values"][0]], theta=axes, fill="toself", fillcolor="rgba(255,77,109,0.24)", line=dict(color="#FF4D6D", width=2.6), name=f"{p2['display_name']} ({p2['team_name']})"))
@@ -2479,13 +2477,13 @@ def render_live_and_multimatch_workspace(
     all_selectable_players: list = None,
     render_stat_bar_fn=None,
 ):
-    st.markdown("### 🔴 Trung Tâm Trực Tiếp, So Sánh Cầu Thủ & Quản Lý Máy Chủ")
+    st.markdown("### 📡 Trực Tiếp & Tiện Ích")
     sub_live, sub_multi, sub_cmp, sub_sys = st.tabs(
         [
             "📡 Giả Lập Trực Tiếp",
-            "📺 Đa Trận (Split Screen)",
+            "📺 Đa Trận",
             "⚔️ So Sánh 2 Cầu Thủ",
-            "☁️ Quản Lý Server & API",
+            "☁️ Server & API",
         ],
         key="live_ws_tabs_sel",
         on_change="rerun",
@@ -2522,7 +2520,7 @@ def render_live_and_multimatch_workspace(
                 max_selections=4,
             )
             if not picked_labels:
-                st.info("Hãy chọn ít nhất 1 trận đấu để hiển thị trên màn hình ghép.")
+                st.info("Chọn ít nhất 1 trận.")
             else:
                 _multi_match_live_fragment(all_matches_flat, picked_labels)
 
@@ -2559,7 +2557,7 @@ def render_live_and_multimatch_workspace(
                 st.success(f"🌍 Đường hầm công khai đang hoạt động: **{tunnel_url}**")
 
             with st.container(border=True):
-                st.markdown("##### 🔌 Kiểm Thử Trực Tiếp REST API (`http://localhost:8502/api/...`)")
+                st.markdown("##### 🔌 Thử REST API")
                 ep = st.selectbox(
                     "Endpoint:",
                     [
@@ -2805,7 +2803,7 @@ def _compute_standings_from_catalog_matches(matches_list: list, mode: str = "gro
 
 
 def render_tournament_hub_workspace(catalog: dict, wc2018_events_full, wc2018_shots_df: pd.DataFrame, player_display_fn):
-    st.markdown("## 🏆 Trung Tâm Giải Đấu: Bảng Xếp Hạng, Lịch Thi Đấu, Thống Kê Toàn Mùa & Chuyển Nhượng")
+    st.markdown("## 🏆 Bảng Xếp Hạng & Lịch Đấu")
 
     def _get_wc2018_leaderboards():
         ev_full = wc2018_events_full() if callable(wc2018_events_full) else wc2018_events_full
@@ -2813,10 +2811,10 @@ def render_tournament_hub_workspace(catalog: dict, wc2018_events_full, wc2018_sh
 
     t_stand, t_fix, t_season, t_trans = st.tabs(
         [
-            "📊 Bảng Xếp Hạng (Đa Giải Đấu)",
-            "📅 Lịch Thi Đấu & Kết Quả (Fixtures)",
-            "🏅 Thống Kê Cầu Thủ Toàn Giải (Season Stats)",
-            "💶 Thị Trường Chuyển Nhượng (FIFA Transfers)",
+            "📊 Bảng Xếp Hạng",
+            "📅 Lịch & Kết Quả",
+            "🏅 Thống Kê Cầu Thủ",
+            "💶 Chuyển Nhượng",
         ],
         key="hub_tabs_sel",
         on_change="rerun",
@@ -2885,7 +2883,7 @@ def _render_hub_standings_tab(catalog: dict, get_wc2018_lb_fn):
             if xdf.empty:
                 st.info("Chưa có dữ liệu BXH cho giải đấu này.")
             else:
-                st.caption("🟢 Top 4 / Top 8: Dự Champions League / Vòng 1/8 &nbsp;•&nbsp; Cột **xPTS** = Điểm kỳ vọng tính từ chất lượng cơ hội xG chuẩn Understat/FotMob.")
+                st.caption("🟢 Top 4: Champions League · xPTS = điểm kỳ vọng theo xG")
                 trs_x = ""
                 for _, rx in xdf.iterrows():
                     rk = int(rx["rank"])
@@ -2975,7 +2973,7 @@ def _render_hub_standings_tab(catalog: dict, get_wc2018_lb_fn):
         if not matched_xpts and not standings:
             st.info("Chưa tìm thấy dữ liệu vòng bảng cho giải đấu này.")
         elif not matched_xpts and is_ucl_swiss:
-            st.caption("🟢 Hạng 1–8: Vào thẳng Vòng 1/8 (R16) &nbsp;•&nbsp; 🟡 Hạng 9–24: Đá Play-off Knockout &nbsp;•&nbsp; ⚪ Hạng 25–36: Bị loại.")
+            st.caption("🟢 1–8: Vòng 1/8 · 🟡 9–24: Play-off · ⚪ 25–36: Bị loại")
             rows_u = list(standings.values())[0]
             trs_u = ""
             for r in rows_u:
@@ -3017,7 +3015,7 @@ def _render_hub_standings_tab(catalog: dict, get_wc2018_lb_fn):
             </div>
             """), unsafe_allow_html=True)
         elif not matched_xpts and standings:
-            st.caption("🟢 Top 2 đội đầu mỗi bảng giành quyền vào Vòng Knockout.")
+            st.caption("🟢 Top 2 mỗi bảng đi tiếp")
             g_names = sorted(standings.keys())
             for row_idx in range(0, len(g_names), 2):
                 cols_g = st.columns(2, gap="medium")
@@ -3088,9 +3086,9 @@ def _render_hub_fixtures_tab(catalog: dict):
             if (stage_pick == "Tất cả vòng đấu" or str(m.get("stage", "")) == stage_pick)
             and (not team_q.strip() or team_q.strip().lower() in f"{m.get('home_team', '')} {m.get('away_team', '')} {m.get('label', '')}".lower())
         ]
-        st.caption(f"Hiển thị **{len(filtered_fix)}** trận đấu. Trận chưa đá có sẵn tỷ lệ AI & nút **🔮 Nghiên cứu & Dự đoán**.")
+        st.caption(f"{len(filtered_fix)} trận")
         if not filtered_fix:
-            st.info("Giải đấu này hiện chưa có lịch đấu ở mục lọc này. Hãy chuyển sang giải **Premier League / La Liga / Serie A / Bundesliga / Ligue 1 / UCL / UEL** hoặc đổi bộ lọc trạng thái!")
+            st.info("Chưa có lịch đấu cho bộ lọc này.")
         for idx_f, mf in enumerate(filtered_fix[:36]):
             col_info, col_btn = st.columns([4.2, 1.3], gap="small")
             ht_f = str(mf.get("home_team", ""))
@@ -3184,7 +3182,7 @@ def _render_hub_transfers_tab():
         if fifa_df.empty:
             st.info("Không tìm thấy tệp dữ liệu FIFA Transfer.")
         else:
-            st.markdown("#### 💶 Cơ Sở Dữ Liệu Chuyển Nhượng, Định Giá & Tài Năng Trẻ (17.981 Cầu Thủ)")
+            st.markdown("#### 💶 Chuyển Nhượng & Định Giá")
             tc1, tc2, tc3, tc4 = st.columns(4)
             nat_opts = ["Tất cả Quốc tịch"] + sorted(fifa_df["Nationality"].dropna().unique().tolist())
             sel_nat = tc1.selectbox("Quốc tịch:", nat_opts, key="tr_nat")
@@ -3219,11 +3217,11 @@ def render_compare_ai_and_architecture_workspace(
     wc2018_shots_df: pd.DataFrame,
     render_stat_bar_fn,
 ):
-    st.markdown("## ⚔️ So Sánh Đối Đầu Cầu Thủ, AI Dự Đoán Tỷ Số & Kiến Trúc Hệ Thống / REST API")
+    st.markdown("## ⚔️ So Sánh & AI Dự Đoán")
     tab_cmp, tab_aipred, tab_sys = st.tabs([
-        "⚔️ So Sánh 2 Cầu Thủ (Dual Radar Compare — #36)",
-        "🤖 AI Dự Đoán Tỷ Số Cặp Đấu Bất Kỳ (6×6 Score Matrix — #37)",
-        "☁️ Kiến Trúc Cloud / Spark / SQLite / Live REST API & Đối Chiếu 45 Tiêu Chí (#41)",
+        "⚔️ So Sánh 2 Cầu Thủ",
+        "🤖 AI Dự Đoán Tỷ Số",
+        "☁️ Kiến Trúc Hệ Thống",
     ])
 
     with tab_cmp:
@@ -3238,7 +3236,7 @@ def render_compare_ai_and_architecture_workspace(
     with tab_aipred:
         from prematch_research import dixon_coles_matrix, extract_team_recent_form, load_historical_xg_df
 
-        st.markdown("#### 🤖 Mô Hình AI Dixon-Coles Poisson Dự Đoán Cặp Đấu Bất Kỳ (250+ CLB Châu Âu & ĐTQG)")
+        st.markdown("#### 🤖 AI Dự Đoán Cặp Đấu")
         hist_xg_df = load_historical_xg_df()
         modern_teams = []
         if not hist_xg_df.empty:
@@ -3305,7 +3303,7 @@ def render_compare_ai_and_architecture_workspace(
 
     with tab_sys:
         api_ok = ensure_api_server_running(8502)
-        st.markdown("#### ☁️ Kiến Trúc Nền Tảng Big Data & Live REST API Microservice (`http://localhost:8502`)")
+        st.markdown("#### ☁️ Kiến Trúc Hệ Thống & REST API")
         s1, s2, s3, s4 = st.columns(4, gap="small")
         s1.metric("⚡ Apache Spark Cluster", "Docker Ready", "spark-master + 2 workers", border=True)
         s2.metric("🗄️ CSDL Quan Hệ", "SQLite3 Active", "Users • Favorites • Notes", border=True)
@@ -3313,7 +3311,7 @@ def render_compare_ai_and_architecture_workspace(
         s4.metric("📦 Kho Big Data 2026/27", "7,120+ Trận", "9.6M+ Sự kiện & 1,928 Trận Sắp Đá", border=True)
 
         with st.container(border=True):
-            st.markdown("##### 🔌 Trình Kiểm Thử Trực Tiếp REST API JSON (`http://localhost:8502/api/...`)")
+            st.markdown("##### 🔌 Thử REST API")
             ep = st.selectbox(
                 "Chọn Endpoint API để gọi thử trực tiếp:",
                 [
@@ -3335,7 +3333,7 @@ def render_compare_ai_and_architecture_workspace(
                     st.warning(f"Không thể kết nối endpoint: {exc}")
 
         with st.container(border=True):
-            st.markdown("##### ✅ Bảng Tổng Kết Nâng Cấp Dự Án So Với FotMob / SofaScore / Opta Analyst / Understat")
+            st.markdown("##### ✅ So Với FotMob / SofaScore")
             summary_rows = [
                 ("1 & 21. Tỷ số trực tiếp & Đồng bộ ESPN Real-time", "✅ Đã tích hợp (Auto-Run Live Replay + Live ESPN Odds, Standings & Kickoff GMT+7)"),
                 ("4 & 23. Đa giải đấu 2025/26 – 2026/27 & World Cup 2026", "✅ Đã tích hợp (15+ giải lớn: WC 2026/22/18, UCL, UEL, Top 5 Châu Âu 2025-27 — 5.190+ trận sự kiện + 60K trận xG)"),
@@ -3413,8 +3411,7 @@ def render_sidebar_footer_tools(catalog: dict, lang_choice: str = "vi"):
         search_teams,
     )
 
-    is_expanded = st.session_state.get("platform_workspace") != "ws_match"
-    with st.sidebar.expander("🔍 Tìm Đội Bóng & Cầu Thủ", expanded=is_expanded):
+    with st.sidebar.expander("🔍 Tìm Đội & Cầu Thủ", expanded=False):
         mode = st.radio(
             "Loại tìm kiếm",
             ["team", "player"],
@@ -3423,11 +3420,7 @@ def render_sidebar_footer_tools(catalog: dict, lang_choice: str = "vi"):
             key="sb_search_mode",
             label_visibility="collapsed",
         )
-        ph = (
-            "Nhập tên đội (VD: Real Madrid, Barca, MU...)"
-            if mode == "team"
-            else "Nhập tên cầu thủ (VD: Mbappe, Yamal, Salah...)"
-        )
+        ph = "Tên đội (Real, Barca, MU...)" if mode == "team" else "Tên cầu thủ (Mbappe, Yamal...)"
         q = st.text_input(
             "Tìm kiếm",
             placeholder=ph,
@@ -3464,7 +3457,7 @@ def render_sidebar_footer_tools(catalog: dict, lang_choice: str = "vi"):
                 else:
                     st.caption("Không tìm thấy cầu thủ phù hợp.")
 
-        if st.button("🔎 Mở trang Tìm kiếm đầy đủ", key="btn_open_full_explorer", width="stretch"):
+        if st.button("🔎 Tìm kiếm nâng cao", key="btn_open_full_explorer", width="stretch"):
             st.session_state["pending_workspace"] = "ws_explore"
             st.rerun()
 

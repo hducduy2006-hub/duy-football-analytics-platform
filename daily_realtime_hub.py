@@ -1579,7 +1579,7 @@ def _render_live_viewer_body(slug: str, event_id: str, fallback_match: dict, for
             st.markdown('<div style="color:#E2E8F0;font-weight:800;font-size:13px;margin-bottom:6px;">📈 Chỉ số trực tiếp trên sân</div>', unsafe_allow_html=True)
             stats = summ.get("stats") or []
             if not stats:
-                st.caption("Chỉ số thống kê trực tiếp sẽ cập nhật ngay khi bóng lăn.")
+                st.caption("Chỉ số sẽ có khi trận bắt đầu.")
             else:
                 stat_rows = []
                 for _k, lbl, h_s, a_s, h_n, a_n in stats:
@@ -1601,7 +1601,7 @@ def _render_live_viewer_body(slug: str, event_id: str, fallback_match: dict, for
     with tab_xi:
         rosters = summ.get("rosters") or []
         if len(rosters) < 2:
-            st.info("Đội hình ra sân chính thức sẽ hiển thị ngay khi ESPN công bố (thường ~60 phút trước giờ bóng lăn).")
+            st.info("Đội hình sẽ có ~60 phút trước trận.")
         else:
             h_ros, a_ros = rosters[0], rosters[1]
             if h_ros.get("starters") and a_ros.get("starters"):
@@ -1809,13 +1809,13 @@ def _render_match_row_card(m: dict, now_ts: float, btn_key: str, show_date_badge
 
     # Time + Status Pill
     if state == "in":
-        time_top = f"🔴 LIVE · {html.escape(str(m.get('status_detail') or 'Đang đá'))}"
-        time_sub = vn_t or "Trực tiếp"
+        time_top = f"🔴 {html.escape(str(m.get('status_detail') or 'LIVE'))}"
+        time_sub = vn_t or "Live"
         pill_style = "background:rgba(239,68,68,0.18);border:1px solid rgba(239,68,68,0.5);color:#FCA5A5;"
         card_border = "1px solid rgba(239,68,68,0.42);border-left:3.5px solid #EF4444;"
     elif state == "post":
         time_top = f"✅ {html.escape(str(m.get('status_detail') or 'FT'))}"
-        time_sub = f"{vn_d[8:10]}/{vn_d[5:7]} · {vn_t}" if show_date_badge and vn_t else (vn_t or "Đã kết thúc")
+        time_sub = f"{vn_d[8:10]}/{vn_d[5:7]} · {vn_t}" if show_date_badge and vn_t else (vn_t or "FT")
         pill_style = "background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.32);color:#34D399;"
         card_border = "1px solid rgba(148,163,184,0.15);border-left:3.5px solid #10B981;"
     else:
@@ -1833,21 +1833,19 @@ def _render_match_row_card(m: dict, now_ts: float, btn_key: str, show_date_badge
     else:
         center_html = '<span style="display:inline-flex;align-items:center;justify-content:center;min-width:52px;text-align:center;font-size:11.5px;font-weight:800;color:#7DD3FC;background:#090D16;border:1px solid rgba(56,189,248,0.24);padding:2px 8px;border-radius:6px;letter-spacing:0.06em;">VS</span>'
 
-    # AI + Market Odds Compact Strip
+    # AI Compact Strip (tối đa 2 nhãn gọn để thẻ trận dễ nhìn)
     chips = []
     if m.get("prob_H") is not None:
         chips.append(
-            f'<span style="color:#E2E8F0;">AI <b style="color:#7DD3FC;">{m["prob_H"]:.0f}%</b>·<b>{m["prob_D"]:.0f}%</b>·<b style="color:#FDA4AF;">{m["prob_A"]:.0f}%</b></span>'
+            f'<span style="color:#E2E8F0;"><b style="color:#7DD3FC;">{m["prob_H"]:.0f}%</b>·<b>{m["prob_D"]:.0f}%</b>·<b style="color:#FDA4AF;">{m["prob_A"]:.0f}%</b></span>'
         )
         chips.append(f'<span style="color:#94A3B8;">xG {m["pred_home_goals"]:.1f}-{m["pred_away_goals"]:.1f}</span>')
     elif m.get("hist_home_xg") is not None:
         chips.append(f'<span style="color:#94A3B8;">xG {m["hist_home_xg"]:.2f}-{m["hist_away_xg"]:.2f}</span>')
-    od = m.get("odds") or {}
-    if od.get("mkt_prob_H"):
+    elif (m.get("odds") or {}).get("mkt_prob_H"):
+        od = m["odds"]
         chips.append(f'<span style="color:#FACC15;">Kèo {od["mkt_prob_H"]:.0f}/{od["mkt_prob_D"]:.0f}/{od["mkt_prob_A"]:.0f}</span>')
-    if not chips and m.get("venue"):
-        chips.append(f'<span style="color:#64748B;">🏟️ {html.escape(str(m["venue"])[:26])}</span>')
-    chips_html = " <span style='color:#334155;'>|</span> ".join(chips)
+    chips_html = " <span style='color:#334155;'>·</span> ".join(chips)
 
     h_badge = _team_badge_html(ht, m.get("home_logo", ""), is_home=True)
     a_badge = _team_badge_html(at, m.get("away_logo", ""), is_home=False)
@@ -1858,7 +1856,7 @@ def _render_match_row_card(m: dict, now_ts: float, btn_key: str, show_date_badge
     cur_viewer = st.session_state.get("daily_live_viewer_event") or {}
     is_viewing = bool(eid and str(cur_viewer.get("event_id") or "") == eid)
 
-    col_ratios = [4.30, 1.55]
+    col_ratios = [4.05, 1.80]
 
     col_card, col_act = st.columns(col_ratios, gap="small")
     with col_card:
@@ -2012,26 +2010,25 @@ def _render_daily_schedule_fragment(fixtures: list[dict], updated_vn: str, ui_la
         args=("post",),
     )
 
-    # Top filter & sync bar
+    # Top filter & sync bar (gọn, không lặp nhãn thừa phía trên)
     def _fmt_lg(lg):
         if lg == "ALL":
-            return "🌍 Tất cả 13 giải đấu"
+            return "🌍 Tất cả (13 giải)"
         if lg == "TOP7":
-            return "🌟 Top 5 Châu Âu + UCL/UEL"
+            return "🌟 Top 5 + C1/C2"
         if lg == "INTL_FR":
-            return "🌍 Giao Hữu Quốc Tế"
+            return "🌍 Giao hữu ĐTQG"
         return LEAGUE_META.get(lg, (lg, lg))[0]
 
-    fc1, fc2, fc3, fc4 = st.columns([1.5, 1.4, 1.0, 1.1], gap="small")
-    fc1.selectbox("Giải đấu:", lg_opts, index=0, format_func=_fmt_lg, key="daily_lg_flt")
-    fc2.text_input("Tìm đội bóng:", placeholder="VD: Liverpool, Real Madrid, Arsenal...", key="daily_team_q")
-    fc3.date_input("Chọn ngày khác:", key="daily_date_picker", on_change=_on_picker_change)
+    fc1, fc2, fc3, fc4 = st.columns([1.55, 1.45, 1.0, 0.95], gap="small")
+    fc1.selectbox("Giải đấu", lg_opts, index=0, format_func=_fmt_lg, key="daily_lg_flt", label_visibility="collapsed")
+    fc2.text_input("Tìm đội", placeholder="🔍 Tìm đội bóng...", key="daily_team_q", label_visibility="collapsed")
+    fc3.date_input("Ngày", key="daily_date_picker", on_change=_on_picker_change, label_visibility="collapsed")
     with fc4:
-        st.markdown('<div style="height:26px;"></div>', unsafe_allow_html=True)
-        if st.button("🔄 Cập nhật Live", width="stretch", key="daily_force_refresh_btn"):
+        if st.button("🔄 Cập nhật", width="stretch", key="daily_force_refresh_btn", help="Cập nhật tỷ số trực tiếp"):
             res = get_realtime_board_data(force_refresh=True)
             if res.get("cooldown_wait"):
-                st.toast(f"Dữ liệu vừa cập nhật xong (thử lại sau {res['cooldown_wait']}s).")
+                st.toast(f"Vừa cập nhật xong (thử lại sau {res['cooldown_wait']}s).")
             st.rerun()
 
     sel_date = str(st.session_state["daily_sel_date"])
@@ -2104,12 +2101,11 @@ def _render_daily_schedule_fragment(fixtures: list[dict], updated_vn: str, ui_la
 
     # Interactive Week Slider Bar
     st.markdown(
-        f'<div class="wk-bar-hdr"><span>📆 Chuyển tuần nhanh · <b style="color:#7DD3FC;">Tuần {w_start.strftime("%d/%m")} – {w_end.strftime("%d/%m/%Y")}</b> ({wk_total} trận)</span>'
-        f'<span style="color:#64748B;font-size:11px;">Kéo thanh trượt hoặc bấm ◀ / ▶ để xem các tuần trước và sắp tới</span></div>',
+        f'<div class="wk-bar-hdr"><span>📆 <b style="color:#7DD3FC;">{w_start.strftime("%d/%m")} – {w_end.strftime("%d/%m/%Y")}</b> · {wk_total} trận</span></div>',
         unsafe_allow_html=True,
     )
-    wc1, wc2, wc3, wc4 = st.columns([0.92, 3.8, 0.92, 0.86], gap="small")
-    wc1.button("◀ Tuần trước", key="daily_wk_prev", disabled=(cur_wk <= min_wk), width="stretch", on_click=_jump_to_week, args=(cur_wk - 1,))
+    wc1, wc2, wc3, wc4 = st.columns([0.82, 3.9, 0.82, 0.90], gap="small")
+    wc1.button("◀ Trước", key="daily_wk_prev", disabled=(cur_wk <= min_wk), width="stretch", help="Tuần trước", on_click=_jump_to_week, args=(cur_wk - 1,))
     wc2.select_slider(
         "Chuyển tuần",
         options=week_offsets,
@@ -2118,10 +2114,11 @@ def _render_daily_schedule_fragment(fixtures: list[dict], updated_vn: str, ui_la
         label_visibility="collapsed",
         on_change=_on_week_slider_change,
     )
-    wc3.button("Tuần sau ▶", key="daily_wk_next", disabled=(cur_wk >= max_wk), width="stretch", on_click=_jump_to_week, args=(cur_wk + 1,))
-    wc4.button("📍 Hôm nay", key="daily_wk_today", disabled=(sel_date == today_str), width="stretch", on_click=_pick_date_btn, args=(today_str,))
+    wc3.button("Sau ▶", key="daily_wk_next", disabled=(cur_wk >= max_wk), width="stretch", help="Tuần sau", on_click=_jump_to_week, args=(cur_wk + 1,))
+    wc4.button("Hôm nay", key="daily_wk_today", disabled=(sel_date == today_str), width="stretch", help="Về ngày hôm nay", on_click=_pick_date_btn, args=(today_str,))
 
-    # Dynamic 7-Day Interactive Strip (Mon..Sun of selected week)
+    # Dynamic 7-Day Interactive Strip (Mon..Sun — nhãn ngắn gọn không bao giờ bị cắt '...')
+    _SHORT_WD = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"]
     day_cols = st.columns(7, gap="small")
     for idx_d in range(7):
         d_obj = w_start + timedelta(days=idx_d)
@@ -2130,17 +2127,15 @@ def _render_daily_schedule_fragment(fixtures: list[dict], updated_vn: str, ui_la
         delta_today = (d_obj - today_date).days
         if delta_today == 0:
             day_tag = "Hôm nay"
-        elif delta_today == -1:
-            day_tag = "Hôm qua"
-        elif delta_today == 1:
-            day_tag = "Ngày mai"
+            lbl = f"Nay · {cnt}" if cnt > 0 else "Hôm nay"
         else:
-            day_tag = _VI_WEEKDAYS[d_obj.weekday()]
-        lbl = f"{day_tag} · {d_obj.strftime('%d/%m')} ({cnt})"
+            day_tag = "Hôm qua" if delta_today == -1 else ("Ngày mai" if delta_today == 1 else _VI_WEEKDAYS[d_obj.weekday()])
+            lbl = f"{_SHORT_WD[d_obj.weekday()]} {d_obj.day} ({cnt})" if cnt > 0 else f"{_SHORT_WD[d_obj.weekday()]} {d_obj.day}"
         day_cols[idx_d].button(
             lbl,
             key=f"day_strip_{d_s}",
             type="primary" if d_s == sel_date else "secondary",
+            help=f"{day_tag}, {d_obj.strftime('%d/%m/%Y')} ({cnt} trận)",
             width="stretch",
             on_click=_pick_date_btn,
             args=(d_s,),
@@ -2179,12 +2174,11 @@ def _render_daily_schedule_fragment(fixtures: list[dict], updated_vn: str, ui_la
 
     if cur_flt == "in":
         st.markdown(
-            f'<div class="section-hdr" style="margin-top:8px;"><span class="section-hdr-title" style="color:#FCA5A5;">🔴 Trận Đang Diễn Ra Trực Tiếp ({len(live_now)} trận)</span>'
-            f'<span class="section-hdr-sub">Chỉ hiển thị các trận đang bóng lăn · Bấm lại nút 🔴 đang đá để quay lại tất cả</span></div>',
+            f'<div class="section-hdr" style="margin-top:8px;"><span class="section-hdr-title" style="color:#FCA5A5;">🔴 Đang đá ({len(live_now)})</span></div>',
             unsafe_allow_html=True,
         )
         if not live_now:
-            st.info("🔴 Hiện tại chưa có trận đấu nào đang diễn ra trực tiếp. Bạn có thể bấm **⏰ Sắp đá** để xem các trận chuẩn bị bóng lăn hoặc **✅ Đã đá** để xem kết quả!")
+            st.info("Hiện không có trận nào đang đá.")
         else:
             for lm in live_now:
                 _render_match_row_card(lm, now_ts, btn_key=_stable_btn_key(f"live_pin_{lm.get('home_team')}", lm), show_date_badge=True)
@@ -2192,8 +2186,7 @@ def _render_daily_schedule_fragment(fixtures: list[dict], updated_vn: str, ui_la
         if cur_flt == "all" and live_now:
             if sel_date == today_str:
                 st.markdown(
-                    f'<div class="section-hdr" style="margin-top:8px;"><span class="section-hdr-title" style="color:#FCA5A5;">🔴 ĐANG DIỄN RA TRỰC TIẾP ({len(live_now)})</span>'
-                    f'<span class="section-hdr-sub">Bấm trực tiếp vào bất kỳ trận đấu nào để xem đầy đủ 6 tab thông số · hoặc ⚡ Xem nhanh tại đây</span></div>',
+                    f'<div class="section-hdr" style="margin-top:8px;"><span class="section-hdr-title" style="color:#FCA5A5;">🔴 Đang đá ({len(live_now)})</span></div>',
                     unsafe_allow_html=True,
                 )
                 for lm in live_now:
@@ -2207,12 +2200,12 @@ def _render_daily_schedule_fragment(fixtures: list[dict], updated_vn: str, ui_la
                 lb1, lb2 = st.columns([4.2, 1.4], gap="small")
                 lb1.markdown(
                     f'<div style="padding:7px 12px;border-radius:9px;background:rgba(239,68,68,0.10);border:1px solid rgba(239,68,68,0.35);color:#FCA5A5;font-size:12.5px;font-weight:700;">'
-                    f'🔴 Hiện có <b>{len(live_now)}</b> trận đang diễn ra trực tiếp hôm nay ({html.escape(live_snip)}{ellipsis})'
+                    f'🔴 <b>{len(live_now)}</b> trận đang đá · {html.escape(live_snip)}{ellipsis}'
                     f'</div>',
                     unsafe_allow_html=True,
                 )
                 lb2.button(
-                    "📺 Xem trực tiếp ngay",
+                    "📺 Xem ngay",
                     key="live_banner_jump_watch",
                     type="primary",
                     width="stretch",
@@ -2222,22 +2215,22 @@ def _render_daily_schedule_fragment(fixtures: list[dict], updated_vn: str, ui_la
 
         if cur_flt == "pre":
             day_matches = [m for m in day_all if m.get("state") == "pre"]
-            sec_title = f"⏰ Các Trận Chuẩn Bị Đá Ngày {html.escape(sel_disp)} ({len(day_matches)} trận)"
+            sec_title = f"⏰ Sắp đá · {html.escape(sel_disp)} ({len(day_matches)})"
         elif cur_flt == "post":
             day_matches = [m for m in day_all if m.get("state") == "post"]
-            sec_title = f"✅ Các Trận Đã Đá Ngày {html.escape(sel_disp)} ({len(day_matches)} trận)"
+            sec_title = f"✅ Đã đá · {html.escape(sel_disp)} ({len(day_matches)})"
         else:
             day_matches = list(day_all)
-            sec_title = f"📅 Lịch Thi Đấu Ngày {html.escape(sel_disp)} ({len(day_matches)} trận)"
+            sec_title = f"📅 {html.escape(sel_disp)} · {len(day_matches)} trận"
 
         st.markdown(
             f'<div class="section-hdr" style="margin-top:10px;"><span class="section-hdr-title">{sec_title}</span>'
-            f'<span class="section-hdr-sub">Giờ thi đấu quy đổi GMT+7 · Bấm trực tiếp vào bất kỳ trận đấu nào để xem chi tiết đầy đủ 6 tab thông số</span></div>',
+            f'<span class="section-hdr-sub">Giờ GMT+7</span></div>',
             unsafe_allow_html=True,
         )
 
         if not day_matches:
-            st.info(f"Không có trận đấu nào khớp bộ lọc vào ngày **{sel_disp}**. Hãy bấm các ngày có số trận (>0) trên thanh tuần hoặc bấm **📋 Tất cả**!")
+            st.info("Không có trận nào trong ngày này.")
         else:
             grouped: dict[str, list[dict]] = {}
             for m in day_matches:
@@ -2269,8 +2262,7 @@ def _render_daily_schedule_fragment(fixtures: list[dict], updated_vn: str, ui_la
                 if next_upcoming:
                     show_next = next_upcoming[:8]
                     st.markdown(
-                        '<div class="section-hdr" style="margin-top:16px;"><span class="section-hdr-title">⏰ Chuẩn Bị Diễn Ra Tiếp Theo (48–72 giờ tới)</span>'
-                        '<span class="section-hdr-sub">Tâm điểm Champions League & Top Giải Đấu tiếp nối ngay sau hôm nay</span></div>',
+                        '<div class="section-hdr" style="margin-top:16px;"><span class="section-hdr-title">⏰ Sắp diễn ra</span></div>',
                         unsafe_allow_html=True,
                     )
                     for nm in show_next:

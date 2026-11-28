@@ -1964,7 +1964,7 @@ def render_sofascore_player_panel(player_data, p_events, current_match, max_rati
                 unsafe_allow_html=True
             )
         else:
-            st.info("ℹ️ Cầu thủ này không thực hiện cú sút nào trong trận đấu.")
+            st.info("Không có cú sút.")
 
     with sub_heat:
         if {'location_x', 'location_y'}.issubset(p_events.columns):
@@ -2022,7 +2022,7 @@ def render_sofascore_player_panel(player_data, p_events, current_match, max_rati
             )
             st.plotly_chart(fig_hm, width="stretch", key=f"heat_{p_name}_{current_match['id']}")
         else:
-            st.info("ℹ️ Chưa có đủ dữ liệu tọa độ sự kiện để vẽ bản đồ nhiệt cho cầu thủ này.")
+            st.info("Chưa đủ dữ liệu heatmap.")
 
     with sub_radar:
         render_player_radar_and_fifa_subtab(player_data, p_events, current_match)
@@ -2561,7 +2561,7 @@ def render_shot_map(match_events, home_team, away_team, filter_choice="Tất c�
 
     if shots.empty:
         if current_match and current_match.get('goals'):
-            st.info("ℹ️ Có dữ liệu bàn thắng nhưng nguồn không có tọa độ cú sút để dựng bản đồ chính xác.")
+            st.info("Chưa có tọa độ cú sút.")
         else:
             st.info("ℹ️ Không tìm thấy dữ liệu cú sút trong trận đấu này.")
         return
@@ -2777,15 +2777,15 @@ def render_shot_map(match_events, home_team, away_team, filter_choice="Tất c�
     col_map_view, col_xg_race = st.columns([1.35, 1.0], gap="medium")
     with col_map_view:
         with st.container(border=True):
-            st.markdown("##### 🎯 Bản Đồ Tọa Độ Dứt Điểm 2D (Kích thước điểm = xG)")
+            st.markdown("##### 🎯 Bản đồ cú sút")
             if all_shots_plot.empty:
-                st.info("Không có cú sút nào có tọa độ để hiển thị với bộ lọc này.")
+                st.info("Không có cú sút phù hợp.")
             else:
                 st.plotly_chart(fig_shot, width="stretch")
 
     with col_xg_race:
         with st.container(border=True):
-            st.markdown("##### 📈 Biểu Đồ Đường Đua xG Theo Phút (FotMob xG Momentum)")
+            st.markdown("##### 📈 xG theo phút")
             fig_race = go.Figure()
             regulation_end = 120 if _has_extra_time(match_events) else 90
             max_min_shot = int(max(regulation_end, shots['minute_num'].fillna(0).max()))
@@ -3806,8 +3806,8 @@ if not _daily_mc_loaded and src_type == "upcoming_fixture":
                 _daily_mc_loaded = True
             else:
                 b_top1, b_top2 = st.columns([3.5, 1.5])
-                b_top1.caption("🔮 Bạn đang xem hồ sơ phân tích trận đấu **chưa diễn ra** (Pre-Match Research & AI Prediction).")
-                if b_top2.button("📡 Mở toàn bộ Pre-Match Lab & Bộ Quét Vòng Đấu", width="stretch", key="btn_open_full_prematch"):
+                b_top1.caption("🔮 Trận chưa diễn ra")
+                if b_top2.button("🔮 Mở Trung Tâm AI", width="stretch", key="btn_open_full_prematch"):
                     st.session_state["jump_upcoming_match_id"] = uid_cur
                     st.session_state["pending_workspace"] = "ws_prematch"
                     st.rerun()
@@ -4590,7 +4590,7 @@ if active_workspace == "ws_match" and (st.session_state.get("return_to_ws_today"
         if current_match.get("fetched_vn"):
             st.caption(f"🔴 Đồng bộ trực tiếp ESPN · {current_match['fetched_vn']}")
     if _daily_mc_loaded and (_meta_ov.get("upcoming_match_id") or current_match.get("live_state") in ("in", "pre")):
-        if _back_cols[3].button("🔮 Mở Pre-Match Lab AI", key="mc_jump_prematch", width="stretch"):
+        if _back_cols[3].button("🔮 Trung Tâm AI", key="mc_jump_prematch", width="stretch"):
             if _meta_ov.get("upcoming_match_id"):
                 st.session_state["jump_upcoming_match_id"] = str(_meta_ov["upcoming_match_id"])
             else:
@@ -4669,7 +4669,7 @@ st.markdown(_compact_html(f"""
 """), unsafe_allow_html=True)
 
 if current_match.get("is_upcoming_preview"):
-    st.info("📋 Trận đấu sắp diễn ra — Đội hình sử dụng danh sách đăng ký Opta 2026/27 & ESPN mới nhất; các thông số, sơ đồ & bản đồ phản ánh mô phỏng dự báo AI Opta ML trước giờ bóng lăn.")
+    st.caption("📋 Trận sắp đá · số liệu là dự báo AI")
 
 
 render_match_action_bar(
@@ -4706,7 +4706,7 @@ tab_lineup, tab_stats, tab_shotmap, tab_player, tab_network, tab_ai_news = st.ta
 # ----------------------------------------------------------
 @st.fragment
 def _render_pitch_and_detail_fragment():
-    st.markdown('<div class="section-hdr"><span class="section-hdr-title">Sơ đồ chiến thuật & Điểm cầu thủ</span><span class="section-hdr-sub">Nhấn vào bất kỳ cầu thủ nào trên sân để xem hồ sơ chi tiết</span></div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-hdr"><span class="section-hdr-title">Đội hình & Điểm số</span></div>', unsafe_allow_html=True)
 
     best_p = next((p for p in all_selectable_players if p['rating'] == max_rating), all_selectable_players[0] if all_selectable_players else None)
     match_sel_key = f"sel_player_{current_match['id']}"
@@ -5201,7 +5201,7 @@ def _render_tab_stats():
     h_pass_acc = f"{home_summary['completed']:,} ({home_summary['accuracy']:.1f}%)" if home_summary['accuracy'] is not None else "Chưa có"
     a_pass_acc = f"{away_summary['completed']:,} ({away_summary['accuracy']:.1f}%)" if away_summary['accuracy'] is not None else "Chưa có"
 
-    st.markdown('<div class="section-hdr"><span class="section-hdr-title">Chỉ số trọng tâm trận đấu (Top Stats)</span><span class="section-hdr-sub">Đội dẫn trước được làm nổi bật</span></div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-hdr"><span class="section-hdr-title">Chỉ số chính</span></div>', unsafe_allow_html=True)
     stat_bars_html = (
         f'<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 14px;margin-bottom:12px;background:rgba(9,13,22,0.7);border-radius:9px;border:1px solid rgba(148,163,184,0.12);">'
         f'<span style="color:{h_col};font-weight:800;font-size:13.5px;">{home_team_label}</span>'
@@ -5222,7 +5222,7 @@ def _render_tab_stats():
     with st.container(border=True):
         st.markdown(stat_bars_html, unsafe_allow_html=True)
 
-    st.markdown('<div class="section-hdr" style="margin-top:16px;"><span class="section-hdr-title">Phân tích chuyên sâu theo nhóm chỉ số</span><span class="section-hdr-sub">Tấn công · Chuyền bóng · Expected Threat (xT)</span></div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-hdr" style="margin-top:16px;"><span class="section-hdr-title">Chỉ số chi tiết</span></div>', unsafe_allow_html=True)
 
     def _team_pair_count(summary, total_key, completed_key):
         total = summary[total_key]
@@ -5246,7 +5246,7 @@ def _render_tab_stats():
 
     with col_stat_pass:
         with st.container(border=True):
-            st.markdown("##### 🎯 Tổ Chức Chuyền Bóng & Độ Đe Dọa (Expected Threat - xT)")
+            st.markdown("##### 🎯 Chuyền bóng & xT")
             pass_html = ""
             pass_html += render_fotmob_stat_bar("Tổng số đường chuyền", home_summary['attempted'] or 0, away_summary['attempted'] or 0, _display_count(home_summary['attempted'] or 0), _display_count(away_summary['attempted'] or 0), h_col, a_col)
             pass_html += render_fotmob_stat_bar("Chuyền tịnh tiến (Thành công/Tổng)", home_summary['progressive_completed'] or 0, away_summary['progressive_completed'] or 0, _team_pair_count(home_summary, 'progressive', 'progressive_completed'), _team_pair_count(away_summary, 'progressive', 'progressive_completed'), h_col, a_col)
@@ -5263,7 +5263,7 @@ def _render_tab_stats():
 # ----------------------------------------------------------
 @st.fragment
 def _render_tab_shotmap():
-    st.markdown('<div class="section-hdr"><span class="section-hdr-title">Bản đồ dứt điểm & Đường đua xG</span><span class="section-hdr-sub">Kích thước điểm tỷ lệ thuận với giá trị xG</span></div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-hdr"><span class="section-hdr-title">Cú sút & xG</span></div>', unsafe_allow_html=True)
     with st.container(border=True):
         shot_filter = st.selectbox(
             "🎛️ Lọc cú sút trên bản đồ:",
@@ -5277,7 +5277,7 @@ def _render_tab_shotmap():
 # ----------------------------------------------------------
 @st.fragment
 def _render_tab_player():
-    st.markdown('<div class="section-hdr"><span class="section-hdr-title">Phân tích cá nhân · Heatmap & Bản đồ chuyền</span><span class="section-hdr-sub">Hướng tấn công chuẩn hóa Trái → Phải</span></div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-hdr"><span class="section-hdr-title">Heatmap & Đường chuyền</span></div>', unsafe_allow_html=True)
 
     all_match_players = [p['name'] for p in all_selectable_players] if all_selectable_players else (home_players + away_players)
     if not all_match_players:
@@ -5351,12 +5351,12 @@ def _render_tab_player():
         st.metric("Tạt bóng (Crosses)", _display_count(pass_stats['crosses'] or 0), border=True)
         st.metric("Chọc khe (Throughballs)", _display_count(pass_stats['throughballs'] or 0), border=True)
 
-    st.markdown("#### 📍 Bản đồ không gian hoạt động & đường chuyền (Hướng tấn công: Trái ➔ Phải)")
+    st.markdown("#### 📍 Khu vực hoạt động")
     col_heat, col_pass_map = st.columns([1, 1], gap="medium")
 
     with col_heat:
         with st.container(border=True):
-            st.markdown(f"##### 🔥 Heatmap Hoạt Động — {_player_display_name(selected_player)}")
+            st.markdown(f"##### 🔥 Heatmap · {_player_display_name(selected_player)}")
             coords_df = p_events.reindex(columns=["location_x", "location_y"]).apply(pd.to_numeric, errors="coerce").dropna()
             coords_df["location_x"] = coords_df["location_x"].clip(0, 120)
             coords_df["location_y"] = coords_df["location_y"].clip(0, 80)
@@ -5416,7 +5416,7 @@ def _render_tab_player():
 
     with col_pass_map:
         with st.container(border=True):
-            st.markdown(f"##### 🎯 Bản Đồ Đường Chuyền — {_player_display_name(selected_player)}")
+            st.markdown(f"##### 🎯 Đường chuyền · {_player_display_name(selected_player)}")
             success_mask = _pass_success_mask(p_passes)
             map_passes = p_passes.copy()
             if success_mask is not None:
@@ -5426,7 +5426,7 @@ def _render_tab_player():
 
             required_coordinates = {"location_x", "location_y", "pass_end_location_x", "pass_end_location_y"}
             if not required_coordinates.issubset(map_passes.columns):
-                st.info("Nguồn chưa có đủ tọa độ đầu và cuối để vẽ đường chuyền.")
+                st.info("Chưa đủ dữ liệu đường chuyền.")
             else:
                 for column in required_coordinates:
                     map_passes[column] = pd.to_numeric(map_passes[column], errors="coerce")
@@ -5509,7 +5509,7 @@ def _render_tab_player():
 # ----------------------------------------------------------
 @st.fragment
 def _render_tab_network():
-    st.markdown('<div class="section-hdr"><span class="section-hdr-title">Mạng lưới phối hợp chuyền bóng</span><span class="section-hdr-sub">Vị trí chạm bóng trung bình & mật độ liên kết</span></div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-hdr"><span class="section-hdr-title">Mạng lưới chuyền bóng</span></div>', unsafe_allow_html=True)
     match_passes = match_events[match_events['type_name'] == 'Pass'] if 'type_name' in match_events.columns else pd.DataFrame()
 
     with st.container(border=True):
@@ -5534,7 +5534,7 @@ def _render_tab_network():
     position_columns_available = {"player_name", "location_x", "location_y", "pass_end_location_x", "pass_end_location_y", "pass_recipient_name"}.issubset(network_team_passes.columns)
 
     if not recipient_available or not position_columns_available:
-        st.info("Nguồn chưa có đủ người nhận chuyền và tọa độ để tạo mạng lưới phối hợp.")
+        st.info("Chưa đủ dữ liệu mạng lưới.")
     else:
         network_success = _pass_success_mask(network_team_passes)
         network_passes = network_team_passes.loc[network_success].copy() if network_success is not None else network_team_passes.copy()
@@ -5580,7 +5580,7 @@ def _render_tab_network():
         ]
 
         if visible_edges.empty:
-            st.info("Không có liên kết nào đạt ngưỡng hiện tại trong trận này.")
+            st.info("Không có liên kết phù hợp.")
         else:
             outgoing_counts = edge_counts.groupby("player_name")["Số chuyền"].sum().to_dict()
             incoming_counts = edge_counts.groupby("pass_recipient_name")["Số chuyền"].sum().to_dict()
@@ -5598,7 +5598,7 @@ def _render_tab_network():
             col_net_pitch, col_net_pairs = st.columns([1.45, 1.0], gap="medium")
             with col_net_pitch:
                 with st.container(border=True):
-                    st.markdown(f"##### 🕸️ Sơ Đồ Vị Trí Trung Bình & Mạng Lưới Chuyền — {network_team}")
+                    st.markdown(f"##### 🕸️ Mạng lưới chuyền · {network_team}")
                     fig_network = go.Figure()
                     for i in range(12):
                         sc = "#121B14" if i % 2 == 0 else "#152217"
@@ -5659,7 +5659,7 @@ def _render_tab_network():
                         font=dict(color="#E2E8F0"), showlegend=False
                     )
                     st.plotly_chart(fig_network, width="stretch")
-                    st.caption(f"Đang hiển thị {len(visible_edges)} liên kết có từ {min_link_count} đường chuyền chính xác trở lên. Kích thước nút tỷ lệ với khối lượng luân chuyển bóng.")
+                    st.caption(f"{len(visible_edges)} liên kết (≥ {min_link_count} đường chuyền)")
 
             with col_net_pairs:
                 with st.container(border=True):
@@ -5726,7 +5726,7 @@ def _render_tab_ai_news():
     k_evs = current_match.get("espn_key_events") or []
     comm = current_match.get("espn_commentary") or []
     if k_evs or comm:
-        st.markdown("#### 🔴 Diễn Biến Thực Tế & Bình Luận Trực Tiếp (ESPN Live)")
+        st.markdown("#### 🔴 Diễn biến trực tiếp")
         c_ke, c_cm = st.columns([1.0, 1.15], gap="medium")
         with c_ke:
             with st.container(border=True):

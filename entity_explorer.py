@@ -835,8 +835,8 @@ def _render_team_profile(team_name: str, catalog: dict, ui_lang: str) -> None:
             st.markdown(compact_html(f"""
             <div style="background:rgba(239,68,68,0.06);border:1px solid rgba(239,68,68,0.32);border-radius:12px;padding:11px 14px;margin-bottom:12px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
-                    <span style="font-size:13.5px;font-weight:900;color:#FCA5A5;">🩹 Danh Sách Chấn Thương & Treo Giò Hiện Tại ({len(team_injuries)})</span>
-                    <span style="font-size:11px;color:#94A3B8;">Cập nhật 24/7: {html.escape(inj_upd_vn or "Live")}</span>
+                    <span style="font-size:13.5px;font-weight:900;color:#FCA5A5;">🩹 Chấn thương & Treo giò ({len(team_injuries)})</span>
+                    <span style="font-size:11px;color:#94A3B8;">Cập nhật {html.escape(inj_upd_vn or "Live")}</span>
                 </div>
                 {inj_cards}
             </div>
@@ -851,9 +851,9 @@ def _render_team_profile(team_name: str, catalog: dict, ui_lang: str) -> None:
                     squad.extend(plist)
         squad.sort(key=lambda r: (r["apps"] > 0, r["ovr"], r["apps"]), reverse=True)
         if not squad:
-            st.info("Chưa có danh sách cầu thủ chi tiết cho đội bóng này trong kho Opta / EA FC.")
+            st.info("Chưa có danh sách cầu thủ.")
         else:
-            st.caption(f"Tìm thấy **{len(squad)}** cầu thủ (hiển thị Top 28). Bấm vào bất kỳ cầu thủ nào để mở hồ sơ chi tiết:")
+            st.caption(f"{len(squad)} cầu thủ")
             cols = st.columns(2)
             for i_s, p_rec in enumerate(squad[:28]):
                 with cols[i_s % 2]:
@@ -978,7 +978,7 @@ def _render_player_profile(entity: dict, catalog: dict, ui_lang: str) -> None:
                 {format_injury_badge_html(pl_inj, compact=False)}
                 <span style="font-size:12.5px;color:#E2E8F0;font-weight:700;">Nguồn: {html.escape(str(pl_inj.get('source') or 'Live'))}{html.escape(_ch_txt)}</span>
             </div>
-            <span style="font-size:11px;color:#94A3B8;">Cập nhật 24/7: {html.escape(_upd_s)}</span>
+            <span style="font-size:11px;color:#94A3B8;">Cập nhật {html.escape(_upd_s)}</span>
         </div>
         """), unsafe_allow_html=True)
 
@@ -1056,7 +1056,7 @@ def _render_player_profile(entity: dict, catalog: dict, ui_lang: str) -> None:
             if shown >= 12:
                 break
         if shown == 0:
-            st.info("Chưa có trận đấu chi tiết từng phút trong kho sự kiện Opta gần đây cho cầu thủ này.")
+            st.info("Chưa có dữ liệu trận gần đây.")
 
     # Teammates strip
     teammates = [t for t in (p_idx["by_club"].get(rec["club_key"]) or []) if t["id"] != rec["id"]][:6]
