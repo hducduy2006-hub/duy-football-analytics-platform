@@ -1909,9 +1909,9 @@ def _render_match_row_card(m: dict, now_ts: float, btn_key: str, show_date_badge
     cur_viewer = st.session_state.get("daily_live_viewer_event") or {}
     is_viewing = bool(eid and str(cur_viewer.get("event_id") or "") == eid)
 
-    col_ratios = [4.05, 1.80]
+    col_ratios = [3.95, 1.95]
 
-    col_card, col_act = st.columns(col_ratios, gap="small")
+    col_card, col_act = st.columns(col_ratios, gap="small", vertical_alignment="center")
     with col_card:
         st.markdown(compact_html(f"""
         <div class="dm-card dm-clickable" role="button" tabindex="0" title="Bấm trực tiếp vào trận đấu để xem chi tiết đầy đủ 6 tab thông số" style="border:{card_border};">
@@ -1937,7 +1937,7 @@ def _render_match_row_card(m: dict, now_ts: float, btn_key: str, show_date_badge
 
     with col_act:
         if state == "in" and has_espn:
-            b_full, b_quick = st.columns([1.15, 0.85], gap="small")
+            b_full, b_quick = st.columns([1.08, 0.92], gap="small", vertical_alignment="center")
             b_full.button(
                 "🔴 Xem trận Live",
                 key=btn_key,
@@ -1955,7 +1955,7 @@ def _render_match_row_card(m: dict, now_ts: float, btn_key: str, show_date_badge
                 args=(m,),
             )
         elif state == "pre":
-            b_full, b_ai = st.columns([1.25, 0.75], gap="small")
+            b_full, b_ai = st.columns([1.22, 0.78], gap="small", vertical_alignment="center")
             b_full.button(
                 "🏟️ Xem trận",
                 key=btn_key,
@@ -2183,7 +2183,7 @@ def _render_daily_schedule_fragment(fixtures: list[dict], updated_vn: str, ui_la
         f'<div class="wk-bar-hdr"><span>📆 <b style="color:#7DD3FC;">{w_start.strftime("%d/%m")} – {w_end.strftime("%d/%m/%Y")}</b> · {wk_total} trận</span></div>',
         unsafe_allow_html=True,
     )
-    wc1, wc2, wc3, wc4 = st.columns([0.82, 3.9, 0.82, 0.90], gap="small")
+    wc1, wc2, wc3, wc4 = st.columns([0.82, 3.9, 0.82, 0.90], gap="small", vertical_alignment="center")
     wc1.button("◀ Trước", key="daily_wk_prev", disabled=(cur_wk <= min_wk), width="stretch", help="Tuần trước", on_click=_jump_to_week, args=(cur_wk - 1,))
     wc2.select_slider(
         "Chuyển tuần",
@@ -2276,7 +2276,7 @@ def _render_daily_schedule_fragment(fixtures: list[dict], updated_vn: str, ui_la
                     for x in live_now[:2]
                 )
                 ellipsis = "…" if len(live_now) > 2 else ""
-                lb1, lb2 = st.columns([4.2, 1.4], gap="small")
+                lb1, lb2 = st.columns([4.2, 1.4], gap="small", vertical_alignment="center")
                 lb1.markdown(
                     f'<div style="padding:7px 12px;border-radius:9px;background:rgba(239,68,68,0.10);border:1px solid rgba(239,68,68,0.35);color:#FCA5A5;font-size:12.5px;font-weight:700;">'
                     f'🔴 <b>{len(live_now)}</b> trận đang đá · {html.escape(live_snip)}{ellipsis}'

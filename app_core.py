@@ -665,8 +665,35 @@ _APP_GLOBAL_CSS = _minify_css("""
         gap: 12px;
         background: linear-gradient(135deg, #111827 0%, #0D1320 100%);
         border-radius: 10px;
-        padding: 8px 13px;
-        min-height: 46px;
+        padding: 6px 13px;
+        min-height: 54px;
+        box-sizing: border-box;
+    }
+    [data-testid="stHorizontalBlock"]:has(.dm-card) {
+        align-items: center !important;
+    }
+    [data-testid="stHorizontalBlock"]:has(.dm-card) [data-testid="stColumn"] {
+        display: flex !important;
+        flex-direction: column !important;
+        justify-content: center !important;
+    }
+    [data-testid="stHorizontalBlock"]:has(.dm-card) [data-testid="stMarkdownContainer"] {
+        margin: 0 !important;
+    }
+    [data-testid="stHorizontalBlock"]:has(.dm-card) .stButton button {
+        min-height: 54px !important;
+        height: 54px !important;
+        padding: 0 10px !important;
+        margin: 0 !important;
+        border-radius: 10px !important;
+        white-space: nowrap !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+    }
+    [data-testid="stHorizontalBlock"]:has(.dm-card) .stButton button p {
+        white-space: nowrap !important;
+        font-size: 12.4px !important;
     }
     .dm-card.dm-clickable {
         cursor: pointer;
