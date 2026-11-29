@@ -5,8 +5,10 @@ Player Heat/Pass Map, Passing Network, and AI/Live Timeline.
 """
 
 from collections import Counter, OrderedDict, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
+import json
 import math
 import os
 import random
@@ -14,6 +16,7 @@ import re
 import threading
 import time as _time
 import unicodedata as _ud
+import urllib.request
 
 import pandas as pd
 import streamlit as st
@@ -180,16 +183,165 @@ def _load_player_position_index(sample_dir: str) -> dict:
                     cnt_club_last[(tk, last_tok)][sb_pos] += 1
                 cnt_last[last_tok][sb_pos] += 1
 
+    # Secondary historical & global fallback sources (WC2018, 13-league live injuries, FIFA 18k DB)
+    sec_exact: dict[str, str] = {}
+    sec_club_last: dict[tuple[str, str], str] = {}
+
+    wc_pq = os.path.join(sample_dir, "pro_analytics", "wc2018_events.parquet")
+    if os.path.isfile(wc_pq):
+        try:
+            wdf = pd.read_parquet(wc_pq, columns=["player_name", "team_name", "position_name"])
+            wc_cnt: dict[str, Counter] = defaultdict(Counter)
+            for pn, pos in zip(wdf["player_name"].dropna().tolist(), wdf["position_name"].fillna("").tolist()):
+                ps = str(pos or "").strip()
+                if not ps or ps.upper() in _SUB_PLACEHOLDER_POS:
+                    continue
+                k = _pos_norm_name(pn)
+                if k:
+                    wc_cnt[k][ps] += 1
+            for k, c in wc_cnt.items():
+                sec_exact.setdefault(k, c.most_common(1)[0][0])
+        except Exception:
+            pass
+
+    inj_json = os.path.join(sample_dir, "pro_analytics", "live_injuries_cache.json")
+    if os.path.isfile(inj_json):
+        try:
+            with open(inj_json, "r", encoding="utf-8") as fh:
+                inj_d = json.load(fh)
+            for team_k, plist in (inj_d.get("by_team") or {}).items():
+                if not isinstance(plist, list):
+                    continue
+                tk_i = _team_alias_key(team_k)
+                for rec in plist:
+                    if not isinstance(rec, dict):
+                        continue
+                    ps = str(rec.get("pos") or "").strip()
+                    if not ps or ps.upper() in _SUB_PLACEHOLDER_POS:
+                        continue
+                    k = _pos_norm_name(rec.get("name", ""))
+                    if k:
+                        sec_exact.setdefault(k, ps)
+                        parts_i = k.split()
+                        if tk_i and parts_i:
+                            sec_club_last.setdefault((tk_i, parts_i[-1]), ps)
+        except Exception:
+            pass
+
+    fifa_csv = os.path.join(os.path.dirname(sample_dir), "fifa18_complete_dataset.csv")
+    if os.path.isfile(fifa_csv):
+        try:
+            fdf = pd.read_csv(fifa_csv, usecols=["Name", "Club", "Preferred Positions"])
+            for pn, cl, pp in zip(
+                fdf["Name"].fillna("").tolist(),
+                fdf["Club"].fillna("").tolist(),
+                fdf["Preferred Positions"].fillna("").tolist(),
+            ):
+                p_tok = str(pp or "").strip().split()
+                if not p_tok:
+                    continue
+                pos_first = p_tok[0].upper()
+                k = _pos_norm_name(pn)
+                if not k:
+                    continue
+                sec_exact.setdefault(k, pos_first)
+                parts_f = k.split()
+                tk_f = _team_alias_key(cl)
+                if tk_f and parts_f:
+                    sec_club_last.setdefault((tk_f, parts_f[-1]), pos_first)
+        except Exception:
+            pass
+
     return {
         "exact": {k: c.most_common(1)[0][0] for k, c in cnt_exact.items()},
         "init": {k: c.most_common(1)[0][0] for k, c in cnt_init.items()},
         "club_last": {k: c.most_common(1)[0][0] for k, c in cnt_club_last.items()},
         "last": {k: c.most_common(1)[0][0] for k, c in cnt_last.items()},
+        "sec_exact": sec_exact,
+        "sec_club_last": sec_club_last,
     }
 
 
-def lookup_player_position_sb(player_name: str, team_name: str = "", sample_dir: str = "") -> str:
-    """Resolve a player's real 2025/26-2026/27 playing position (StatsBomb canonical name)."""
+_ESPN_ROSTER_POS_LOCK = threading.Lock()
+_ESPN_ROSTER_POS_CACHE: "OrderedDict[tuple[str, str], tuple[float, dict[str, str]]]" = OrderedDict()
+_ESPN_ROSTER_POS_TTL = 86400.0
+
+
+def fetch_espn_team_roster_positions(espn_slug: str, team_id: str, timeout: float = 2.5) -> dict[str, str]:
+    """Fetch & cache (24h) real playing positions for every squad member from ESPN Team Roster API."""
+    slug = str(espn_slug or "").strip()
+    tid = str(team_id or "").strip()
+    if not slug or not tid:
+        return {}
+    ck = (slug, tid)
+    now_m = _time.monotonic()
+    with _ESPN_ROSTER_POS_LOCK:
+        hit = _ESPN_ROSTER_POS_CACHE.get(ck)
+        if hit is not None and (now_m - hit[0]) <= _ESPN_ROSTER_POS_TTL:
+            _ESPN_ROSTER_POS_CACHE.move_to_end(ck)
+            return hit[1]
+
+    pos_map: dict[str, str] = {}
+    url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/teams/{tid}/roster"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        for ath in (raw.get("athletes") or []):
+            if not isinstance(ath, dict):
+                continue
+            pos_obj = ath.get("position") or {}
+            pos_name = str(pos_obj.get("displayName") or pos_obj.get("name") or pos_obj.get("abbreviation") or "").strip()
+            if not pos_name or pos_name.upper() in _SUB_PLACEHOLDER_POS:
+                continue
+            for nm_field in ("displayName", "fullName", "shortName"):
+                k = _pos_norm_name(ath.get(nm_field, ""))
+                if k:
+                    pos_map.setdefault(k, pos_name)
+                    parts = k.split()
+                    if len(parts) >= 2:
+                        pos_map.setdefault(f"{parts[0][0]} {' '.join(parts[1:])}", pos_name)
+                        pos_map.setdefault(f"{parts[0][0]} {parts[-1]}", pos_name)
+                    if parts and len(parts[-1]) >= 4:
+                        pos_map.setdefault(f"__last__:{parts[-1]}", pos_name)
+    except Exception:
+        pass
+
+    with _ESPN_ROSTER_POS_LOCK:
+        _ESPN_ROSTER_POS_CACHE[ck] = (_time.monotonic(), pos_map)
+        _ESPN_ROSTER_POS_CACHE.move_to_end(ck)
+        while len(_ESPN_ROSTER_POS_CACHE) > 256:
+            _ESPN_ROSTER_POS_CACHE.popitem(last=False)
+    return pos_map
+
+
+def _lookup_in_espn_roster_map(player_name: str, espn_pos_map: dict[str, str] | None) -> str:
+    if not espn_pos_map:
+        return ""
+    k = _pos_norm_name(player_name)
+    if not k:
+        return ""
+    hit = espn_pos_map.get(k)
+    if hit:
+        return hit
+    parts = k.split()
+    if len(parts) >= 2:
+        for cand in (f"{parts[0][0]} {' '.join(parts[1:])}", f"{parts[0][0]} {parts[-1]}"):
+            hit = espn_pos_map.get(cand)
+            if hit:
+                return hit
+    if parts and len(parts[-1]) >= 4:
+        return espn_pos_map.get(f"__last__:{parts[-1]}", "")
+    return ""
+
+
+def lookup_player_position_sb(
+    player_name: str,
+    team_name: str = "",
+    sample_dir: str = "",
+    espn_pos_map: dict[str, str] | None = None,
+) -> str:
+    """Resolve a player's real playing position across Opta, WC2018, 13-league injuries, FIFA, & ESPN Team Roster."""
     k = _pos_norm_name(player_name)
     if not k:
         return ""
@@ -223,10 +375,26 @@ def lookup_player_position_sb(player_name: str, team_name: str = "", sample_dir:
             for (ck, lt), val in idx["club_last"].items():
                 if lt == last_tok and (tk in ck or ck in tk):
                     return val
-        if len(last_tok) >= 4:
-            hit = idx["last"].get(last_tok)
-            if hit:
-                return hit
+
+    # Check ESPN live team roster map BEFORE loose global surname matches (100% accurate for the current club!)
+    espn_hit = _lookup_in_espn_roster_map(player_name, espn_pos_map)
+    if espn_hit:
+        return espn_hit
+
+    # Check WC2018 / 13-league injuries / FIFA exact & (club, surname)
+    sec_hit = idx["sec_exact"].get(k)
+    if sec_hit:
+        return sec_hit
+    if parts and tk:
+        sec_cl = idx["sec_club_last"].get((tk, parts[-1]))
+        if sec_cl:
+            return sec_cl
+
+    # Final fallback: Opta surname match for distinctive surnames (>=4 chars)
+    if parts and len(parts[-1]) >= 4:
+        hit = idx["last"].get(parts[-1])
+        if hit:
+            return hit
     return ""
 
 
@@ -449,7 +617,11 @@ def _match_player_name(target: str, pool: list[str]) -> str:
 
 
 def _roster_to_lineup_and_squad(
-    espn_roster: dict | None, fallback_team_name: str, xi_index: dict, sample_dir: str = ""
+    espn_roster: dict | None,
+    fallback_team_name: str,
+    xi_index: dict,
+    sample_dir: str = "",
+    espn_pos_map: dict[str, str] | None = None,
 ):
     if espn_roster and (espn_roster.get("starters") or []):
         starters = []
@@ -459,7 +631,7 @@ def _roster_to_lineup_and_squad(
             if not pname:
                 continue
             sb_pos = _map_espn_pos_to_sb(p.get("pos", "")) or lookup_player_position_sb(
-                pname, fallback_team_name, sample_dir
+                pname, fallback_team_name, sample_dir, espn_pos_map=espn_pos_map
             ) or "Center Midfield"
             jersey = int(p["jersey"]) if str(p.get("jersey", "")).isdigit() else ""
             starters.append({"name": pname, "position": sb_pos, "jersey_number": jersey})
@@ -481,7 +653,7 @@ def _roster_to_lineup_and_squad(
             if not pname:
                 continue
             sb_pos = _map_espn_pos_to_sb(p.get("pos", "")) or lookup_player_position_sb(
-                pname, fallback_team_name, sample_dir
+                pname, fallback_team_name, sample_dir, espn_pos_map=espn_pos_map
             )
             jersey = int(p["jersey"]) if str(p.get("jersey", "")).isdigit() else ""
             entered = bool(p.get("subbed_in"))
@@ -953,8 +1125,39 @@ def _build_full_match_center_bundle_uncached(fixture: dict, sample_dir: str, for
             and a_ros and len(a_ros.get("starters") or []) >= 11
         )
         xi_use = _get_xi_index() if need_xi else {}
-        h_lu, h_sq = _roster_to_lineup_and_squad(h_ros, ht, xi_use, sample_dir=sample_dir)
-        a_lu, a_sq = _roster_to_lineup_and_squad(a_ros, at, xi_use, sample_dir=sample_dir)
+
+        # Parallel-fetch ESPN team rosters (cached 24h) ONLY for teams with any bench player missing local position
+        def _needs_espn_roster_pos(ros_obj, t_nm):
+            if not ros_obj or not ros_obj.get("team_id"):
+                return False
+            for bp in (ros_obj.get("bench") or []):
+                bnm = str(bp.get("name") or bp.get("short_name") or "").strip()
+                if bnm and not (_map_espn_pos_to_sb(bp.get("pos", "")) or lookup_player_position_sb(bnm, t_nm, sample_dir)):
+                    return True
+            return False
+
+        h_pos_map, a_pos_map = {}, {}
+        fetch_jobs = []
+        if _needs_espn_roster_pos(h_ros, ht):
+            fetch_jobs.append(("h", str(h_ros.get("team_id") or "")))
+        if _needs_espn_roster_pos(a_ros, at):
+            fetch_jobs.append(("a", str(a_ros.get("team_id") or "")))
+        if len(fetch_jobs) == 2:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fh = pool.submit(fetch_espn_team_roster_positions, slug, fetch_jobs[0][1])
+                fa = pool.submit(fetch_espn_team_roster_positions, slug, fetch_jobs[1][1])
+                h_pos_map = fh.result()
+                a_pos_map = fa.result()
+        elif len(fetch_jobs) == 1:
+            side_k, tid_k = fetch_jobs[0]
+            res_m = fetch_espn_team_roster_positions(slug, tid_k)
+            if side_k == "h":
+                h_pos_map = res_m
+            else:
+                a_pos_map = res_m
+
+        h_lu, h_sq = _roster_to_lineup_and_squad(h_ros, ht, xi_use, sample_dir=sample_dir, espn_pos_map=h_pos_map)
+        a_lu, a_sq = _roster_to_lineup_and_squad(a_ros, at, xi_use, sample_dir=sample_dir, espn_pos_map=a_pos_map)
         custom_lineups = {ht: h_lu, at: a_lu}
         match_squads = {ht: h_sq, at: a_sq}
 

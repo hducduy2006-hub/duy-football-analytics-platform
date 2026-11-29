@@ -1637,10 +1637,17 @@ def _render_live_viewer_body(slug: str, event_id: str, fallback_match: dict, for
             h_ros, a_ros = rosters[0], rosters[1]
             if h_ros.get("starters") and a_ros.get("starters"):
                 st.markdown(_build_live_tactical_pitch_svg(h_ros, a_ros), unsafe_allow_html=True)
+            from daily_match_center_bridge import (
+                fetch_espn_team_roster_positions,
+                format_position_vi,
+                lookup_player_position_sb,
+            )
             rc1, rc2 = st.columns(2, gap="medium")
             for col_r, ros, acc in ((rc1, h_ros, "#38BDF8"), (rc2, a_ros, "#FDA4AF")):
                 with col_r:
-                    st.markdown(f'<div style="color:{acc};font-weight:800;font-size:13px;margin:4px 0;">{html.escape(ros.get("team_name",""))} · {html.escape(ros.get("formation") or "Đội hình")}</div>', unsafe_allow_html=True)
+                    t_nm_r = str(ros.get("team_name") or "")
+                    st.markdown(f'<div style="color:{acc};font-weight:800;font-size:13px;margin:4px 0;">{html.escape(t_nm_r)} · {html.escape(ros.get("formation") or "Đội hình")}</div>', unsafe_allow_html=True)
+                    espn_rmap = None
                     for grp_lbl, arr in (("Đá chính", ros.get("starters") or []), ("Dự bị", ros.get("bench") or [])):
                         if not arr:
                             continue
@@ -1662,11 +1669,21 @@ def _render_live_viewer_body(slug: str, event_id: str, fallback_match: dict, for
                             if p.get("saves"):
                                 badges.append(f"🧤{p['saves']}")
                             bd_txt = " ".join(badges)
+                            raw_p = str(p.get("pos") or "").strip()
+                            if raw_p.upper() in ("", "SUB", "SUBSTITUTE", "RES"):
+                                p_res = lookup_player_position_sb(str(p.get("name") or ""), t_nm_r)
+                                if not p_res and slug and ros.get("team_id"):
+                                    if espn_rmap is None:
+                                        espn_rmap = fetch_espn_team_roster_positions(slug, str(ros.get("team_id") or ""))
+                                    p_res = lookup_player_position_sb(str(p.get("name") or ""), t_nm_r, espn_pos_map=espn_rmap)
+                                disp_pos = format_position_vi(p_res) or "Dự bị"
+                            else:
+                                disp_pos = format_position_vi(raw_p) or raw_p
                             rows_h.append(
                                 f'<div class="lv-roster-row">'
                                 f'<span><b style="color:{acc};min-width:22px;display:inline-block;">#{html.escape(str(p.get("jersey") or "-"))}</b> '
                                 f'{html.escape(str(p.get("name") or ""))} '
-                                f'<span style="color:#64748B;font-size:10.5px;">({html.escape(str(p.get("pos") or ""))})</span></span>'
+                                f'<span style="color:#64748B;font-size:10.5px;">({html.escape(disp_pos)})</span></span>'
                                 f'<span style="font-size:11px;white-space:nowrap;">{html.escape(bd_txt)}</span></div>'
                             )
                         st.markdown(f'<div style="color:#94A3B8;font-size:11px;font-weight:700;margin:6px 0 3px;">{grp_lbl}</div>{"".join(rows_h)}', unsafe_allow_html=True)
