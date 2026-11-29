@@ -11,11 +11,14 @@ import html
 import json
 import math
 import os
+import re
+import threading
 import time as _time
 import unicodedata as _ud
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 
 import numpy as np
 import pandas as pd
@@ -83,13 +86,25 @@ def _safe_float(val, default: float = 0.0) -> float:
         return default
 
 
+_NORM_CHAR_TRANS = str.maketrans({"ø": "o", "Ø": "o", "ł": "l", "Ł": "l", "đ": "d", "Đ": "d"})
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_NORM_STRIP_TOKS = ("fc ", " fc", "afc ", " cf", " sc", " ac ", "sv ", "1. ", "sc ", "as ", "ss ", "us ", "rc ", "rcd ", "cd ", "ud ", "ogc ")
+
+
+@lru_cache(maxsize=8192)
 def _norm_key(name: str) -> str:
-    raw = str(name or "").translate(str.maketrans({"ø": "o", "Ø": "o", "ł": "l", "Ł": "l", "đ": "d", "Đ": "d"}))
-    s = _ud.normalize("NFKD", raw).encode("ascii", "ignore").decode("ascii").lower()
-    for tok in ("fc ", " fc", "afc ", " cf", " sc", " ac ", "sv ", "1. ", "sc ", "as ", "ss ", "us ", "rc ", "rcd ", "cd ", "ud ", "ogc "):
-        s = s.replace(tok, " ")
-    s = "".join(ch if ch.isalnum() else " " for ch in s)
-    return " ".join(s.split())
+    if not name:
+        return ""
+    raw = str(name)
+    if raw.isascii():
+        s = raw.lower()
+    else:
+        raw = raw.translate(_NORM_CHAR_TRANS)
+        s = _ud.normalize("NFKD", raw).encode("ascii", "ignore").decode("ascii").lower()
+    for tok in _NORM_STRIP_TOKS:
+        if tok in s:
+            s = s.replace(tok, " ")
+    return _NON_ALNUM_RE.sub(" ", s).strip()
 
 
 _TEAM_ALIASES = {
@@ -231,7 +246,7 @@ def load_espn_live_cache() -> dict:
 
 
 def refresh_espn_live_now() -> tuple[bool, str]:
-    global _ESPN_LAST_SYNC_MONO
+    global _ESPN_LAST_SYNC_MONO, _SYNCED_ESPN_CACHE, _SYNCED_ESPN_MONO
     import time as _t
     now_m = _t.monotonic()
     if _ESPN_LAST_SYNC_MONO and (now_m - _ESPN_LAST_SYNC_MONO) < _ESPN_SYNC_COOLDOWN_SEC:
@@ -243,6 +258,10 @@ def refresh_espn_live_now() -> tuple[bool, str]:
         _ESPN_LAST_SYNC_MONO = _t.monotonic()
         load_espn_live_cache.clear()
         fetch_espn_event_live_intel.clear()
+        with _SYNCED_ESPN_LOCK:
+            _SYNCED_ESPN_CACHE = None
+            _SYNCED_ESPN_MONO = 0.0
+        _ACTIVE_UPCOMING_CACHE.clear()
         return True, "Đã đồng bộ Live ESPN (kèo nhà cái, giờ bóng lăn & BXH 2026/27)!"
     except Exception as exc:
         return False, f"Không thể đồng bộ ESPN Live ({exc}). Đang dùng bộ đệm cục bộ."
@@ -527,16 +546,15 @@ def _fetch_recent_live_espn_results(bucket_3m: int) -> list[dict]:
     return out
 
 
-def get_synced_espn_results(force_refresh: bool = False) -> dict:
-    """Merge disk ESPN cache, past-schedule backfill, and recent 13-league live results."""
-    if force_refresh:
-        for fn in (_fetch_recent_live_espn_results, _fetch_backfill_past_espn_results, load_espn_live_cache):
-            try:
-                fn.clear()
-            except Exception:
-                pass
+_SYNCED_ESPN_LOCK = threading.Lock()
+_SYNCED_ESPN_CACHE: dict | None = None
+_SYNCED_ESPN_MONO: float = 0.0
+_SYNCED_ESPN_BG_RUNNING: bool = False
+_SYNCED_ESPN_TTL_SEC = 180.0
+_ACTIVE_UPCOMING_CACHE: dict[tuple, pd.DataFrame] = {}
 
-    disk = load_espn_live_cache()
+
+def _compute_synced_espn_payload(disk: dict) -> dict:
     today_vn_str = datetime.now(_VN_TZ).strftime("%Y-%m-%d")
     bucket_3m = int(_time.time() // 180)
 
@@ -583,6 +601,76 @@ def get_synced_espn_results(force_refresh: bool = False) -> dict:
         "live_fixtures": final_list,
         "_pair_idx": pair_idx,
     }
+
+
+def _spawn_synced_espn_bg_refresh() -> None:
+    global _SYNCED_ESPN_BG_RUNNING
+    with _SYNCED_ESPN_LOCK:
+        if _SYNCED_ESPN_BG_RUNNING:
+            return
+        _SYNCED_ESPN_BG_RUNNING = True
+
+    def _worker():
+        global _SYNCED_ESPN_CACHE, _SYNCED_ESPN_MONO, _SYNCED_ESPN_BG_RUNNING
+        try:
+            disk = load_espn_live_cache()
+            fresh = _compute_synced_espn_payload(disk)
+            with _SYNCED_ESPN_LOCK:
+                _SYNCED_ESPN_CACHE = fresh
+                _SYNCED_ESPN_MONO = _time.monotonic()
+        except Exception:
+            pass
+        finally:
+            with _SYNCED_ESPN_LOCK:
+                _SYNCED_ESPN_BG_RUNNING = False
+
+    threading.Thread(target=_worker, name="PreMatchESPNSync", daemon=True).start()
+
+
+def get_synced_espn_results(force_refresh: bool = False, allow_stale_bg: bool = True) -> dict:
+    """Process-shared stale-while-revalidate merger for disk ESPN cache + 13-league live results."""
+    global _SYNCED_ESPN_CACHE, _SYNCED_ESPN_MONO
+    now_m = _time.monotonic()
+
+    if force_refresh:
+        for fn in (_fetch_recent_live_espn_results, _fetch_backfill_past_espn_results, load_espn_live_cache):
+            try:
+                fn.clear()
+            except Exception:
+                pass
+        disk = load_espn_live_cache()
+        fresh = _compute_synced_espn_payload(disk)
+        with _SYNCED_ESPN_LOCK:
+            _SYNCED_ESPN_CACHE = fresh
+            _SYNCED_ESPN_MONO = _time.monotonic()
+        return fresh
+
+    with _SYNCED_ESPN_LOCK:
+        cached = _SYNCED_ESPN_CACHE
+        age = now_m - _SYNCED_ESPN_MONO
+
+    if cached is not None:
+        if age <= _SYNCED_ESPN_TTL_SEC:
+            return cached
+        if allow_stale_bg:
+            _spawn_synced_espn_bg_refresh()
+            return cached
+
+    disk = load_espn_live_cache()
+    if allow_stale_bg and disk.get("live_fixtures"):
+        with _SYNCED_ESPN_LOCK:
+            if _SYNCED_ESPN_CACHE is None:
+                _SYNCED_ESPN_CACHE = disk
+                _SYNCED_ESPN_MONO = now_m - _SYNCED_ESPN_TTL_SEC - 1.0
+            res = _SYNCED_ESPN_CACHE
+        _spawn_synced_espn_bg_refresh()
+        return res
+
+    fresh = _compute_synced_espn_payload(disk)
+    with _SYNCED_ESPN_LOCK:
+        _SYNCED_ESPN_CACHE = fresh
+        _SYNCED_ESPN_MONO = _time.monotonic()
+    return fresh
 
 
 def _espn_candidate_date(cand: dict) -> str:
@@ -639,7 +727,7 @@ def get_upcoming_catalog_entries(days_ahead: int = 240) -> list[dict]:
 
     entries = []
     matched_eids: set[str] = set()
-    matched_sigs: list[tuple[str, str, date]] = []
+    matched_dates_by_pair: dict[tuple[str, str], list[date]] = {}
 
     if not up_df.empty:
         sub = up_df[(up_df["match_date"] >= cutoff_min) & (up_df["match_date"] <= cutoff_max)]
@@ -661,7 +749,7 @@ def get_upcoming_catalog_entries(days_ahead: int = 240) -> list[dict]:
             if espn_m.get("espn_event_id"):
                 matched_eids.add(str(espn_m["espn_event_id"]))
             try:
-                matched_sigs.append((_team_alias_key(ht), _team_alias_key(at), date.fromisoformat(eff_date)))
+                matched_dates_by_pair.setdefault((_team_alias_key(ht), _team_alias_key(at)), []).append(date.fromisoformat(eff_date))
             except Exception:
                 pass
 
@@ -733,7 +821,7 @@ def get_upcoming_catalog_entries(days_ahead: int = 240) -> list[dict]:
         hk_e, ak_e = _team_alias_key(ht_e), _team_alias_key(at_e)
         try:
             ed_dt = date.fromisoformat(ed)
-            if any(h0 == hk_e and a0 == ak_e and abs((ed_dt - d0).days) <= 2 for h0, a0, d0 in matched_sigs):
+            if any(abs((ed_dt - d0).days) <= 2 for d0 in matched_dates_by_pair.get((hk_e, ak_e), ())):
                 continue
         except Exception:
             pass
@@ -1782,21 +1870,36 @@ def render_prematch_research_workspace(
     today_dt = datetime.now(_VN_TZ).date()
     today_vn_str = today_dt.strftime("%Y-%m-%d")
 
-    def _is_row_truly_upcoming(rr_row) -> bool:
-        es_m = match_espn_live_entry(
-            str(rr_row.get("home_team") or ""),
-            str(rr_row.get("away_team") or ""),
-            str(rr_row.get("match_date") or ""),
-            espn_cache,
-            max_day_diff=2,
-        )
-        st_val = str(es_m.get("state") or "").lower()
-        if st_val == "post":
-            return False
-        eff_d = str(es_m.get("vn_date") or rr_row.get("match_date") or "")[:10]
-        if eff_d and eff_d < today_vn_str and st_val != "pre":
-            return False
-        return True
+    _active_up_cache_key = (
+        id(up_df),
+        len(up_df),
+        str(espn_cache.get("updated_utc") or ""),
+        len(espn_cache.get("live_fixtures") or ()),
+        today_vn_str,
+    )
+    up_active_df = _ACTIVE_UPCOMING_CACHE.get(_active_up_cache_key)
+    if up_active_df is None:
+        mask_list = []
+        for h_t, a_t, m_d in zip(
+            up_df["home_team"].tolist(),
+            up_df["away_team"].tolist(),
+            up_df["match_date"].tolist(),
+        ):
+            es_m = match_espn_live_entry(str(h_t or ""), str(a_t or ""), str(m_d or ""), espn_cache, max_day_diff=2)
+            st_val = str(es_m.get("state") or "").lower()
+            if st_val == "post":
+                mask_list.append(False)
+                continue
+            eff_d = str(es_m.get("vn_date") or m_d or "")[:10]
+            if eff_d and eff_d < today_vn_str and st_val != "pre":
+                mask_list.append(False)
+                continue
+            mask_list.append(True)
+        filtered = up_df[mask_list].reset_index(drop=True)
+        up_active_df = filtered if not filtered.empty else up_df
+        if len(_ACTIVE_UPCOMING_CACHE) >= 8:
+            _ACTIVE_UPCOMING_CACHE.clear()
+        _ACTIVE_UPCOMING_CACHE[_active_up_cache_key] = up_active_df
 
     if st.session_state.get("jump_upcoming_match_id") or preselected_match_id:
         st.session_state["prematch_tabs_sel"] = "🎯 Trận Sắp Đá"
@@ -1816,10 +1919,6 @@ def render_prematch_research_workspace(
     if tab_up.open:
         with tab_up:
             jump_uid = st.session_state.pop("jump_upcoming_match_id", None) or preselected_match_id
-            up_active_mask = up_df.apply(_is_row_truly_upcoming, axis=1)
-            up_active_df = up_df[up_active_mask].reset_index(drop=True)
-            if up_active_df.empty:
-                up_active_df = up_df
 
             if jump_uid and str(jump_uid) in set(up_df["match_id"].astype(str)):
                 j_row = up_df[up_df["match_id"].astype(str) == str(jump_uid)].iloc[0]
@@ -1915,9 +2014,10 @@ def render_prematch_research_workspace(
                 key="scan_lg",
             )
 
-            sc_df = up_df[(up_df["match_date"] >= (today_dt - timedelta(days=1)).strftime("%Y-%m-%d")) & (up_df["match_date"] <= (today_dt + timedelta(days=scan_days)).strftime("%Y-%m-%d"))]
-            if not sc_df.empty:
-                sc_df = sc_df[sc_df.apply(_is_row_truly_upcoming, axis=1)]
+            sc_df = up_active_df[
+                (up_active_df["match_date"] >= (today_dt - timedelta(days=1)).strftime("%Y-%m-%d"))
+                & (up_active_df["match_date"] <= (today_dt + timedelta(days=scan_days)).strftime("%Y-%m-%d"))
+            ]
             if scan_lg == "TOP7":
                 sc_df = sc_df[sc_df["league"].isin(["ENG", "ESP", "ITA", "GER", "FRA", "UCL", "UEL"])]
             elif scan_lg != "ALL":

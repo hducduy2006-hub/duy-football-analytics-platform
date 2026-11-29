@@ -662,7 +662,12 @@ def build_full_match_center_bundle(fixture: dict, sample_dir: str, force_refresh
     vn_d = str(fixture.get("vn_date") or "")[:10]
     vn_t = str(fixture.get("vn_time") or "")
     comp_lbl = str(fixture.get("competition") or "NCKH TUD65 Match Center")
-    xi_index = _load_latest_club_xi_index(sample_dir)
+    _xi_cache_box: list = [None]
+
+    def _get_xi_index():
+        if _xi_cache_box[0] is None:
+            _xi_cache_box[0] = _load_latest_club_xi_index(sample_dir)
+        return _xi_cache_box[0]
 
     ai_summary = None
     if fixture.get("prob_H") is not None:
@@ -690,8 +695,13 @@ def build_full_match_center_bundle(fixture: dict, sample_dir: str, force_refresh
         rosters = summ.get("rosters") or []
         h_ros = rosters[0] if len(rosters) >= 1 else None
         a_ros = rosters[1] if len(rosters) >= 2 else None
-        h_lu, h_sq = _roster_to_lineup_and_squad(h_ros, ht, xi_index)
-        a_lu, a_sq = _roster_to_lineup_and_squad(a_ros, at, xi_index)
+        need_xi = not (
+            h_ros and len(h_ros.get("starters") or []) >= 11
+            and a_ros and len(a_ros.get("starters") or []) >= 11
+        )
+        xi_use = _get_xi_index() if need_xi else {}
+        h_lu, h_sq = _roster_to_lineup_and_squad(h_ros, ht, xi_use)
+        a_lu, a_sq = _roster_to_lineup_and_squad(a_ros, at, xi_use)
         custom_lineups = {ht: h_lu, at: a_lu}
         match_squads = {ht: h_sq, at: a_sq}
 
@@ -825,8 +835,9 @@ def build_full_match_center_bundle(fixture: dict, sample_dir: str, force_refresh
             if len(rs_pre) >= 2:
                 h_ros_pre, a_ros_pre = rs_pre[0], rs_pre[1]
 
-    h_lu, h_sq = _roster_to_lineup_and_squad(h_ros_pre, ht, xi_index)
-    a_lu, a_sq = _roster_to_lineup_and_squad(a_ros_pre, at, xi_index)
+    xi_index_pre = _get_xi_index()
+    h_lu, h_sq = _roster_to_lineup_and_squad(h_ros_pre, ht, xi_index_pre)
+    a_lu, a_sq = _roster_to_lineup_and_squad(a_ros_pre, at, xi_index_pre)
     custom_lineups = {ht: h_lu, at: a_lu}
     match_squads = {ht: h_sq, at: a_sq}
 

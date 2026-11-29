@@ -5,6 +5,7 @@ import time
 import unicodedata
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 
 CACHE_REL_PATH = os.path.join("sample_data", "pro_analytics", "team_logos_cache.json")
 ESPN_CACHE_REL_PATH = os.path.join("sample_data", "pro_analytics", "espn_live_cache.json")
@@ -268,32 +269,26 @@ _LOGO_ALIASES = {
 }
 
 _MEM_CACHE: dict | None = None
+_LOGO_CHAR_TRANS = str.maketrans(
+    {
+        "ı": "i", "İ": "I", "ø": "o", "Ø": "O", "ł": "l", "Ł": "L",
+        "đ": "d", "Đ": "D", "ß": "ss", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE",
+    }
+)
+_LOGO_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 
 
+@lru_cache(maxsize=4096)
 def normalize_logo_key(name: str) -> str:
     """Normalize a team name into a clean ASCII lowercase alphanumeric space-separated key."""
     s = str(name or "").strip()
     if not s:
         return ""
-    s = (
-        s.replace("ı", "i")
-        .replace("İ", "I")
-        .replace("ø", "o")
-        .replace("Ø", "O")
-        .replace("ł", "l")
-        .replace("Ł", "L")
-        .replace("đ", "d")
-        .replace("Đ", "D")
-        .replace("ß", "ss")
-        .replace("æ", "ae")
-        .replace("Æ", "AE")
-        .replace("œ", "oe")
-        .replace("Œ", "OE")
-    )
-    s = unicodedata.normalize("NFKD", s)
+    if s.isascii():
+        return _LOGO_NON_ALNUM_RE.sub(" ", s.lower()).strip()
+    s = unicodedata.normalize("NFKD", s.translate(_LOGO_CHAR_TRANS))
     s = "".join(ch for ch in s if not unicodedata.combining(ch))
-    s = re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
-    return s
+    return _LOGO_NON_ALNUM_RE.sub(" ", s.lower()).strip()
 
 
 def _strip_club_affixes(norm_key: str) -> str:
@@ -464,6 +459,8 @@ def build_team_logos_cache(force: bool = False) -> dict:
             pass
 
     _MEM_CACHE = payload
+    if "_resolve_logo_by_name_cached" in globals():
+        _resolve_logo_by_name_cached.cache_clear()
     return payload
 
 
@@ -487,16 +484,8 @@ def _ensure_loaded_map() -> dict[str, str]:
     return payload.get("logos", {}) if isinstance(payload, dict) else {}
 
 
-def get_team_logo_url(team_name: str, fallback_url: str = "") -> str:
-    """Resolve an HD PNG logo URL for any club or national team."""
-    fb = str(fallback_url or "").strip()
-    if fb.startswith(("http://", "https://")):
-        return fb
-
-    nm = str(team_name or "").strip()
-    if not nm:
-        return ""
-
+@lru_cache(maxsize=4096)
+def _resolve_logo_by_name_cached(nm: str) -> str:
     logos_map = _ensure_loaded_map()
     if not logos_map:
         return ""
@@ -524,6 +513,18 @@ def get_team_logo_url(team_name: str, fallback_url: str = "") -> str:
             return url
 
     return ""
+
+
+def get_team_logo_url(team_name: str, fallback_url: str = "") -> str:
+    """Resolve an HD PNG logo URL for any club or national team."""
+    fb = str(fallback_url or "").strip()
+    if fb.startswith(("http://", "https://")):
+        return fb
+
+    nm = str(team_name or "").strip()
+    if not nm:
+        return ""
+    return _resolve_logo_by_name_cached(nm)
 
 
 if __name__ == "__main__":

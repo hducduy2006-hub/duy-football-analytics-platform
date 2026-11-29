@@ -6,7 +6,9 @@ import gc
 import html
 import json
 import os
+import re
 import unicodedata as _ud
+from functools import lru_cache
 from pathlib import Path
 
 import pandas as pd
@@ -74,16 +76,31 @@ TEAM_SEARCH_ALIASES: dict[str, str] = {
 }
 
 
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+
+
+@lru_cache(maxsize=65536)
 def _norm_key(text: str) -> str:
-    raw = str(text or "").translate(_CHAR_TRANSLATE)
-    decomposed = "".join(c for c in _ud.normalize("NFKD", raw) if not _ud.combining(c))
-    cleaned = "".join(ch if ch.isalnum() else " " for ch in decomposed.lower())
-    return " ".join(cleaned.split())
+    if not text:
+        return ""
+    raw = str(text)
+    if raw.isascii():
+        return _NON_ALNUM_RE.sub(" ", raw.lower()).strip()
+    raw = raw.translate(_CHAR_TRANSLATE)
+    decomposed = _ud.normalize("NFKD", raw).encode("ascii", "ignore").decode("ascii").lower()
+    return _NON_ALNUM_RE.sub(" ", decomposed).strip()
 
 
 def _safe_int(val, default: int = 0) -> int:
+    t = type(val)
+    if t is int:
+        return val
+    if val is None:
+        return default
+    if t is float:
+        return default if val != val else int(val)
     try:
-        if val is None or pd.isna(val):
+        if pd.isna(val):
             return default
         return int(float(val))
     except (TypeError, ValueError):
@@ -224,6 +241,7 @@ def search_teams(catalog: dict, query: str, limit: int = 8) -> list[dict]:
     return out
 
 
+@lru_cache(maxsize=8192)
 def _clean_club_key(club: str) -> str:
     k = _norm_key(club)
     for prefix in ("fc ", "cf ", "ac ", "as ", "sc ", "ssc ", "rc ", "rcd ", "cd ", "ud ", "ca "):
@@ -576,12 +594,25 @@ def get_player_search_index() -> dict:
         ck = p["club_key"]
         if ck:
             by_club.setdefault(ck, []).append(p)
+        p["_blob"] = " ".join(p["search_keys"]) + (f" {ck}" if ck else "")
     for ck in by_club:
         by_club[ck].sort(key=lambda r: (r["apps"] > 0, r["ovr"], r["apps"]), reverse=True)
 
+    # Precompute top featured stars ONCE so Compare 2 Players never re-sorts 30k records per keystroke
+    top_stars = sorted(
+        players,
+        key=lambda r: (-int(r.get("ovr") or 0), -int(r.get("apps") or 0), str(r.get("name") or "")),
+    )[:40]
+    seen_top = {r["id"] for r in top_stars}
+    for feat_nk in ("kylian mbappe", "erling haaland", "lamine yamal", "mohamed salah", "lionel messi"):
+        hit_r = by_full.get(feat_nk)
+        if hit_r is not None and hit_r["id"] not in seen_top:
+            top_stars.append(hit_r)
+            seen_top.add(hit_r["id"])
+
     del opta_list, by_full_club, by_init_sur_club, by_sur_club, by_full, fifa_df
     gc.collect()
-    return {"players": players, "by_id": by_id, "by_club": by_club}
+    return {"players": players, "by_id": by_id, "by_club": by_club, "top_stars": top_stars}
 
 
 def search_players(query: str, limit: int = 8) -> list[dict]:
@@ -591,28 +622,47 @@ def search_players(query: str, limit: int = 8) -> list[dict]:
         return []
     raw_tokens = qn.split()
     q_tokens = [TEAM_SEARCH_ALIASES.get(tok, tok) for tok in raw_tokens]
+    n_toks = len(raw_tokens)
+    tok_pairs = list(zip(q_tokens, raw_tokens))
     idx = get_player_search_index()
 
     scored: list[tuple[tuple, dict]] = []
     for rec in idx["players"]:
+        blob = rec.get("_blob")
+        if blob is not None:
+            if n_toks == 1:
+                if qn not in blob:
+                    continue
+            else:
+                if not all((tok in blob) or (rtok in blob) for tok, rtok in tok_pairs):
+                    continue
         best_tier = None
         club_k = rec["club_key"]
         for sk in rec["search_keys"]:
-            words = sk.split()
             if sk == qn:
                 tier = 0
-            elif len(raw_tokens) == 1 and qn in words:
-                tier = 1
-            elif sk.startswith(qn) or any(w.startswith(qn) for w in words):
-                tier = 2
+            elif n_toks == 1 and qn in sk:
+                words = sk.split()
+                if qn in words:
+                    tier = 1
+                elif sk.startswith(qn) or any(w.startswith(qn) for w in words):
+                    tier = 2
+                else:
+                    tier = 3
             elif qn in sk:
-                tier = 3
-            elif len(q_tokens) > 1 and all((tok in f"{sk} {club_k}") or (rtok in f"{sk} {club_k}") for tok, rtok in zip(q_tokens, raw_tokens)):
-                tier = 4
+                tier = 2 if sk.startswith(qn) else 3
+            elif n_toks > 1:
+                hay = f"{sk} {club_k}"
+                if all((tok in hay) or (rtok in hay) for tok, rtok in tok_pairs):
+                    tier = 4
+                else:
+                    continue
             else:
                 continue
             if best_tier is None or tier < best_tier:
                 best_tier = tier
+                if best_tier == 0:
+                    break
         if best_tier is None:
             continue
 
@@ -759,148 +809,169 @@ def _render_team_profile(team_name: str, catalog: dict, ui_lang: str) -> None:
     </div>
     """), unsafe_allow_html=True)
 
-    tab_fx, tab_sq, tab_form = st.tabs(["📅 Lịch Đấu & Kết Quả", "👥 Đội Hình & Cầu Thủ", "📈 Phong Độ & xG"])
+    tab_fx, tab_sq, tab_form = st.tabs(
+        ["📅 Lịch Đấu & Kết Quả", "👥 Đội Hình & Cầu Thủ", "📈 Phong Độ & xG"],
+        key="exp_team_tabs",
+        on_change="rerun",
+    )
 
-    with tab_fx:
-        up_df = load_upcoming_fixtures_df()
-        if upcoming_list:
-            st.markdown("##### 🔮 Trận Sắp Diễn Ra (2026/27)")
-            for idx_u, (comp_u, m_u) in enumerate(upcoming_list[:10]):
-                h_u, a_u = str(m_u.get("home_team") or ""), str(m_u.get("away_team") or "")
-                dt_u = str(m_u.get("date") or "")[:10]
-                uid_u = str(m_u.get("upcoming_match_id") or "")
-                prob_txt = ""
-                if not up_df.empty and uid_u:
-                    urow = up_df[up_df["match_id"].astype(str) == uid_u]
-                    if not urow.empty:
-                        r0 = urow.iloc[0]
-                        ph = round(float(r0.get("p_home", 0.34)) * 100)
-                        pd_ = round(float(r0.get("p_draw", 0.28)) * 100)
+    if tab_fx.open:
+        with tab_fx:
+            up_df = load_upcoming_fixtures_df()
+            up_by_id: dict[str, tuple] = {}
+            if not up_df.empty and upcoming_list:
+                need_ids = {str(m_u.get("upcoming_match_id") or "") for _, m_u in upcoming_list[:10]} - {""}
+                if need_ids:
+                    sub_u = up_df[up_df["match_id"].astype(str).isin(need_ids)]
+                    for _, r0 in sub_u.iterrows():
+                        ph_raw = r0.get("prob_H", r0.get("p_home", 0.34))
+                        pd_raw = r0.get("prob_D", r0.get("p_draw", 0.28))
+                        xgh_raw = r0.get("pred_home_goals", r0.get("xg_home", 1.3))
+                        xga_raw = r0.get("pred_away_goals", r0.get("xg_away", 1.1))
+                        up_by_id[str(r0["match_id"])] = (
+                            float(ph_raw),
+                            float(pd_raw),
+                            float(xgh_raw),
+                            float(xga_raw),
+                        )
+            if upcoming_list:
+                st.markdown("##### 🔮 Trận Sắp Diễn Ra (2026/27)")
+                for idx_u, (comp_u, m_u) in enumerate(upcoming_list[:10]):
+                    h_u, a_u = str(m_u.get("home_team") or ""), str(m_u.get("away_team") or "")
+                    dt_u = str(m_u.get("date") or "")[:10]
+                    uid_u = str(m_u.get("upcoming_match_id") or "")
+                    prob_txt = ""
+                    rec_u = up_by_id.get(uid_u)
+                    if rec_u is not None:
+                        ph = round(rec_u[0] * 100)
+                        pd_ = round(rec_u[1] * 100)
                         pa = max(0, 100 - ph - pd_)
-                        prob_txt = f"AI {ph}%-{pd_}%-{pa}% · xG {float(r0.get('xg_home', 1.3)):.2f}-{float(r0.get('xg_away', 1.1)):.2f}"
+                        prob_txt = f"AI {ph}%-{pd_}%-{pa}% · xG {rec_u[2]:.2f}-{rec_u[3]:.2f}"
+                    c1, c2 = st.columns([3.8, 1.2])
+                    with c1:
+                        st.markdown(compact_html(f"""
+                        <div style="background:#0E1420;border:1px solid rgba(56,189,248,0.22);border-radius:10px;padding:9px 12px;margin-bottom:4px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                            <div style="display:flex;align-items:center;gap:8px;font-weight:700;color:#F8FAFC;font-size:13.5px;">
+                                <span style="color:#38BDF8;font-size:11.5px;min-width:74px;">{html.escape(dt_u)}</span>
+                                {_team_crest_img_html(h_u, 20)} <span>{html.escape(h_u)}</span>
+                                <span style="color:#64748B;">vs</span>
+                                {_team_crest_img_html(a_u, 20)} <span>{html.escape(a_u)}</span>
+                            </div>
+                            <span style="font-size:11.5px;color:#7DD3FC;font-weight:700;">{html.escape(prob_txt)}</span>
+                        </div>
+                        """), unsafe_allow_html=True)
+                    with c2:
+                        if st.button("🔮 Dự đoán AI", key=f"tm_up_{t_key}_{idx_u}_{uid_u}", width="stretch"):
+                            _jump_to_catalog_match(comp_u, m_u)
+
+            st.markdown("##### 🏟️ Kết Quả Đã Đá")
+            if not played_list:
+                st.info("Chưa có trận đã đá trong dữ liệu sự kiện.")
+            for idx_p, (comp_p, m_p) in enumerate(played_list[:25]):
+                h_p, a_p = str(m_p.get("home_team") or ""), str(m_p.get("away_team") or "")
+                hs, as_ = _safe_int(m_p.get("home_score"), 0), _safe_int(m_p.get("away_score"), 0)
+                dt_p = str(m_p.get("date") or "")[:10]
                 c1, c2 = st.columns([3.8, 1.2])
                 with c1:
                     st.markdown(compact_html(f"""
-                    <div style="background:#0E1420;border:1px solid rgba(56,189,248,0.22);border-radius:10px;padding:9px 12px;margin-bottom:4px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                        <div style="display:flex;align-items:center;gap:8px;font-weight:700;color:#F8FAFC;font-size:13.5px;">
-                            <span style="color:#38BDF8;font-size:11.5px;min-width:74px;">{html.escape(dt_u)}</span>
-                            {_team_crest_img_html(h_u, 20)} <span>{html.escape(h_u)}</span>
-                            <span style="color:#64748B;">vs</span>
-                            {_team_crest_img_html(a_u, 20)} <span>{html.escape(a_u)}</span>
+                    <div style="background:#0E1420;border:1px solid rgba(148,163,184,0.14);border-radius:10px;padding:9px 12px;margin-bottom:4px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                        <div style="display:flex;align-items:center;gap:8px;font-weight:700;color:#F1F5F9;font-size:13.5px;">
+                            <span style="color:#94A3B8;font-size:11.5px;min-width:74px;">{html.escape(dt_p)}</span>
+                            {_team_crest_img_html(h_p, 20)} <span>{html.escape(h_p)}</span>
+                            <span style="background:#1E293B;color:#F8FAFC;padding:2px 8px;border-radius:6px;font-weight:900;">{hs} - {as_}</span>
+                            <span>{html.escape(a_p)}</span> {_team_crest_img_html(a_p, 20)}
                         </div>
-                        <span style="font-size:11.5px;color:#7DD3FC;font-weight:700;">{html.escape(prob_txt)}</span>
+                        <span style="font-size:11px;color:#64748B;">{html.escape(str(m_p.get('stage') or '')[:36])}</span>
                     </div>
                     """), unsafe_allow_html=True)
                 with c2:
-                    if st.button("🔮 Dự đoán AI", key=f"tm_up_{t_key}_{idx_u}_{uid_u}", width="stretch"):
-                        _jump_to_catalog_match(comp_u, m_u)
+                    if st.button("🏟️ Xem trận", key=f"tm_pl_{t_key}_{idx_p}_{m_p.get('id')}", width="stretch"):
+                        _jump_to_catalog_match(comp_p, m_p)
 
-        st.markdown("##### 🏟️ Kết Quả Đã Đá")
-        if not played_list:
-            st.info("Chưa có trận đã đá trong dữ liệu sự kiện.")
-        for idx_p, (comp_p, m_p) in enumerate(played_list[:25]):
-            h_p, a_p = str(m_p.get("home_team") or ""), str(m_p.get("away_team") or "")
-            hs, as_ = _safe_int(m_p.get("home_score"), 0), _safe_int(m_p.get("away_score"), 0)
-            dt_p = str(m_p.get("date") or "")[:10]
-            c1, c2 = st.columns([3.8, 1.2])
-            with c1:
+    if tab_sq.open:
+        with tab_sq:
+            if team_injuries:
+                inj_cards = ""
+                for p_in in team_injuries[:12]:
+                    b_html = format_injury_badge_html(p_in, compact=False)
+                    pos_in = f" ({p_in['pos']})" if p_in.get("pos") else ""
+                    inj_cards += (
+                        f'<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid rgba(148,163,184,0.10);flex-wrap:wrap;">'
+                        f'<span style="font-size:13px;font-weight:800;color:#F8FAFC;">{html.escape(p_in["name"])}'
+                        f'<span style="color:#64748B;font-size:11px;font-weight:700;">{html.escape(pos_in)}</span></span>'
+                        f'<span>{b_html}</span>'
+                        f'</div>'
+                    )
                 st.markdown(compact_html(f"""
-                <div style="background:#0E1420;border:1px solid rgba(148,163,184,0.14);border-radius:10px;padding:9px 12px;margin-bottom:4px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                    <div style="display:flex;align-items:center;gap:8px;font-weight:700;color:#F1F5F9;font-size:13.5px;">
-                        <span style="color:#94A3B8;font-size:11.5px;min-width:74px;">{html.escape(dt_p)}</span>
-                        {_team_crest_img_html(h_p, 20)} <span>{html.escape(h_p)}</span>
-                        <span style="background:#1E293B;color:#F8FAFC;padding:2px 8px;border-radius:6px;font-weight:900;">{hs} - {as_}</span>
-                        <span>{html.escape(a_p)}</span> {_team_crest_img_html(a_p, 20)}
+                <div style="background:rgba(239,68,68,0.06);border:1px solid rgba(239,68,68,0.32);border-radius:12px;padding:11px 14px;margin-bottom:12px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
+                        <span style="font-size:13.5px;font-weight:900;color:#FCA5A5;">🩹 Chấn thương & Treo giò ({len(team_injuries)})</span>
+                        <span style="font-size:11px;color:#94A3B8;">Cập nhật {html.escape(inj_upd_vn or "Live")}</span>
                     </div>
-                    <span style="font-size:11px;color:#64748B;">{html.escape(str(m_p.get('stage') or '')[:36])}</span>
+                    {inj_cards}
                 </div>
                 """), unsafe_allow_html=True)
-            with c2:
-                if st.button("🏟️ Xem trận", key=f"tm_pl_{t_key}_{idx_p}_{m_p.get('id')}", width="stretch"):
-                    _jump_to_catalog_match(comp_p, m_p)
 
-    with tab_sq:
-        if team_injuries:
-            inj_cards = ""
-            for p_in in team_injuries[:12]:
-                b_html = format_injury_badge_html(p_in, compact=False)
-                pos_in = f" ({p_in['pos']})" if p_in.get("pos") else ""
-                inj_cards += (
-                    f'<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid rgba(148,163,184,0.10);flex-wrap:wrap;">'
-                    f'<span style="font-size:13px;font-weight:800;color:#F8FAFC;">{html.escape(p_in["name"])}'
-                    f'<span style="color:#64748B;font-size:11px;font-weight:700;">{html.escape(pos_in)}</span></span>'
-                    f'<span>{b_html}</span>'
-                    f'</div>'
-                )
-            st.markdown(compact_html(f"""
-            <div style="background:rgba(239,68,68,0.06);border:1px solid rgba(239,68,68,0.32);border-radius:12px;padding:11px 14px;margin-bottom:12px;">
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
-                    <span style="font-size:13.5px;font-weight:900;color:#FCA5A5;">🩹 Chấn thương & Treo giò ({len(team_injuries)})</span>
-                    <span style="font-size:11px;color:#94A3B8;">Cập nhật {html.escape(inj_upd_vn or "Live")}</span>
-                </div>
-                {inj_cards}
-            </div>
-            """), unsafe_allow_html=True)
-
-        p_idx = get_player_search_index()
-        ck = _clean_club_key(disp_name)
-        squad = list(p_idx["by_club"].get(ck) or [])
-        if not squad:
-            for k_c, plist in p_idx["by_club"].items():
-                if ck and (ck in k_c or k_c in ck):
-                    squad.extend(plist)
-        squad.sort(key=lambda r: (r["apps"] > 0, r["ovr"], r["apps"]), reverse=True)
-        if not squad:
-            st.info("Chưa có danh sách cầu thủ.")
-        else:
-            st.caption(f"{len(squad)} cầu thủ")
-            cols = st.columns(2)
-            for i_s, p_rec in enumerate(squad[:28]):
-                with cols[i_s % 2]:
-                    portrait = _player_portrait_html(p_rec["name"], disp_name, size=42, allow_network=False)
-                    meta_bits = []
-                    if p_rec.get("shirt"):
-                        meta_bits.append(f"#{p_rec['shirt']}")
-                    if p_rec.get("position"):
-                        meta_bits.append(p_rec["position"])
-                    if p_rec.get("ovr"):
-                        meta_bits.append(f"OVR {p_rec['ovr']}")
-                    if p_rec.get("apps"):
-                        meta_bits.append(f"{p_rec['apps']} trận")
-                    p_inj = get_player_injury_status(p_rec.get("full_name") or p_rec["name"], disp_name) if team_injuries else None
-                    inj_inline = f'<div style="margin-top:4px;">{format_injury_badge_html(p_inj, compact=True)}</div>' if p_inj else ""
-                    st.markdown(compact_html(f"""
-                    <div style="background:#0E1420;border:1px solid {'rgba(239,68,68,0.38)' if p_inj else 'rgba(148,163,184,0.14)'};border-radius:10px;padding:8px 10px;margin-bottom:4px;display:flex;align-items:center;gap:10px;">
-                        {portrait}
-                        <div style="min-width:0;flex:1;">
-                            <div style="font-weight:800;font-size:13.5px;color:#F8FAFC;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{html.escape(p_rec['name'])}</div>
-                            <div style="font-size:11.5px;color:#94A3B8;">{html.escape(' · '.join(meta_bits) or p_rec.get('source', ''))}</div>
-                            {inj_inline}
+            p_idx = get_player_search_index()
+            ck = _clean_club_key(disp_name)
+            squad = list(p_idx["by_club"].get(ck) or [])
+            if not squad:
+                for k_c, plist in p_idx["by_club"].items():
+                    if ck and (ck in k_c or k_c in ck):
+                        squad.extend(plist)
+            squad.sort(key=lambda r: (r["apps"] > 0, r["ovr"], r["apps"]), reverse=True)
+            if not squad:
+                st.info("Chưa có danh sách cầu thủ.")
+            else:
+                st.caption(f"{len(squad)} cầu thủ")
+                cols = st.columns(2)
+                for i_s, p_rec in enumerate(squad[:28]):
+                    with cols[i_s % 2]:
+                        portrait = _player_portrait_html(p_rec["name"], disp_name, size=42, allow_network=False)
+                        meta_bits = []
+                        if p_rec.get("shirt"):
+                            meta_bits.append(f"#{p_rec['shirt']}")
+                        if p_rec.get("position"):
+                            meta_bits.append(p_rec["position"])
+                        if p_rec.get("ovr"):
+                            meta_bits.append(f"OVR {p_rec['ovr']}")
+                        if p_rec.get("apps"):
+                            meta_bits.append(f"{p_rec['apps']} trận")
+                        p_inj = get_player_injury_status(p_rec.get("full_name") or p_rec["name"], disp_name) if team_injuries else None
+                        inj_inline = f'<div style="margin-top:4px;">{format_injury_badge_html(p_inj, compact=True)}</div>' if p_inj else ""
+                        st.markdown(compact_html(f"""
+                        <div style="background:#0E1420;border:1px solid {'rgba(239,68,68,0.38)' if p_inj else 'rgba(148,163,184,0.14)'};border-radius:10px;padding:8px 10px;margin-bottom:4px;display:flex;align-items:center;gap:10px;">
+                            {portrait}
+                            <div style="min-width:0;flex:1;">
+                                <div style="font-weight:800;font-size:13.5px;color:#F8FAFC;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{html.escape(p_rec['name'])}</div>
+                                <div style="font-size:11.5px;color:#94A3B8;">{html.escape(' · '.join(meta_bits) or p_rec.get('source', ''))}</div>
+                                {inj_inline}
+                            </div>
                         </div>
-                    </div>
-                    """), unsafe_allow_html=True)
-                    if st.button(f"👤 Hồ sơ {p_rec['name']}", key=f"sq_p_{t_key}_{i_s}_{p_rec['id']}", width="stretch"):
-                        open_player_profile(p_rec)
+                        """), unsafe_allow_html=True)
+                        if st.button(f"👤 Hồ sơ {p_rec['name']}", key=f"sq_p_{t_key}_{i_s}_{p_rec['id']}", width="stretch"):
+                            open_player_profile(p_rec)
 
-    with tab_form:
-        rows_hist = list(form.get("recent_matches") or []) if form else []
-        if not rows_hist:
-            st.info("Chưa có dữ liệu chuỗi xG lịch sử cho đội bóng này.")
-        else:
-            df_f = pd.DataFrame(rows_hist).sort_values("date")
-            fig = go.Figure()
-            fig.add_trace(go.Bar(x=df_f["date"], y=df_f["gf"], name="Bàn thắng", marker_color="#38BDF8"))
-            fig.add_trace(go.Scatter(x=df_f["date"], y=df_f["xg"], name="xG Kỳ vọng", mode="lines+markers", line=dict(color="#10B981", width=2.5)))
-            fig.add_trace(go.Scatter(x=df_f["date"], y=df_f["xga"], name="xGA (Bị đe dọa)", mode="lines+markers", line=dict(color="#F43F5E", width=2, dash="dot")))
-            fig.update_layout(
-                template="plotly_dark",
-                paper_bgcolor="#0E1420",
-                plot_bgcolor="#0E1420",
-                height=340,
-                margin=dict(l=24, r=18, t=30, b=24),
-                legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0.0),
-            )
-            st.plotly_chart(fig, width="stretch")
+    if tab_form.open:
+        with tab_form:
+            rows_hist = list(form.get("recent_matches") or []) if form else []
+            if not rows_hist:
+                st.info("Chưa có dữ liệu chuỗi xG lịch sử cho đội bóng này.")
+            else:
+                df_f = pd.DataFrame(rows_hist).sort_values("date")
+                fig = go.Figure()
+                fig.add_trace(go.Bar(x=df_f["date"], y=df_f["gf"], name="Bàn thắng", marker_color="#38BDF8"))
+                fig.add_trace(go.Scatter(x=df_f["date"], y=df_f["xg"], name="xG Kỳ vọng", mode="lines+markers", line=dict(color="#10B981", width=2.5)))
+                fig.add_trace(go.Scatter(x=df_f["date"], y=df_f["xga"], name="xGA (Bị đe dọa)", mode="lines+markers", line=dict(color="#F43F5E", width=2, dash="dot")))
+                fig.update_layout(
+                    template="plotly_dark",
+                    paper_bgcolor="#0E1420",
+                    plot_bgcolor="#0E1420",
+                    height=340,
+                    margin=dict(l=24, r=18, t=30, b=24),
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0.0),
+                )
+                st.plotly_chart(fig, width="stretch")
 
 
 def _render_player_profile(entity: dict, catalog: dict, ui_lang: str) -> None:

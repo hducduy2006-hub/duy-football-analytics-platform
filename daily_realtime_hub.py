@@ -328,7 +328,9 @@ def _spawn_background_refresh():
         try:
             fresh = fetch_espn_scoreboard_window(days_back=1, days_ahead=7, timeout=2.5)
             if fresh.get("live_fixtures"):
-                fresh["live_fixtures"] = _merge_with_synced_13_leagues(fresh["live_fixtures"], force_refresh=False)
+                fresh["live_fixtures"] = _merge_with_synced_13_leagues(
+                    fresh["live_fixtures"], force_refresh=False, allow_stale_bg=False
+                )
                 with _BOARD_LOCK:
                     _BOARD_CACHE.clear()
                     _BOARD_CACHE.update(fresh)
@@ -343,11 +345,13 @@ def _spawn_background_refresh():
     t.start()
 
 
-def _merge_with_synced_13_leagues(primary_fixtures: list[dict], force_refresh: bool = False) -> list[dict]:
+def _merge_with_synced_13_leagues(
+    primary_fixtures: list[dict], force_refresh: bool = False, allow_stale_bg: bool = True
+) -> list[dict]:
     """Supplement Top-7 window with finished/live results across all 13 leagues & past week backfill."""
     try:
         from prematch_research import get_synced_espn_results
-        synced = get_synced_espn_results(force_refresh=force_refresh)
+        synced = get_synced_espn_results(force_refresh=force_refresh, allow_stale_bg=allow_stale_bg)
         extra_list = synced.get("live_fixtures") or []
     except Exception:
         return primary_fixtures
@@ -410,21 +414,27 @@ def get_realtime_board_data(force_refresh: bool = False) -> dict:
                 return dict(_BOARD_CACHE)
 
         disk = _read_disk_cache_normalized()
-        if disk["live_fixtures"] and disk["disk_age"] <= _CACHE_TTL_SEC:
+        if disk["live_fixtures"] and disk["disk_age"] <= 86400.0:
+            # True stale-while-revalidate on cold start: render disk snapshot immediately (<15ms)
+            # and refresh live ESPN scores in a background daemon thread if stale (> _CACHE_TTL_SEC).
             cold_from_disk = {
                 "updated_utc": disk["updated_utc"],
                 "updated_vn": disk["updated_vn"],
-                "fetched_mono": now_m - disk["disk_age"],
-                "live_fixtures": _merge_with_synced_13_leagues(disk["live_fixtures"], force_refresh=False),
+                "fetched_mono": now_m - min(disk["disk_age"], _CACHE_TTL_SEC + 1.0),
+                "live_fixtures": disk["live_fixtures"],
             }
             with _BOARD_LOCK:
                 _BOARD_CACHE.clear()
                 _BOARD_CACHE.update(cold_from_disk)
+            if disk["disk_age"] > _CACHE_TTL_SEC:
+                _spawn_background_refresh()
             return dict(_BOARD_CACHE)
 
         fresh = fetch_espn_scoreboard_window(days_back=1, days_ahead=7, timeout=2.5)
         if fresh.get("live_fixtures"):
-            fresh["live_fixtures"] = _merge_with_synced_13_leagues(fresh["live_fixtures"], force_refresh=False)
+            fresh["live_fixtures"] = _merge_with_synced_13_leagues(
+                fresh["live_fixtures"], force_refresh=False, allow_stale_bg=False
+            )
             with _BOARD_LOCK:
                 _BOARD_CACHE.clear()
                 _BOARD_CACHE.update(fresh)
@@ -912,6 +922,10 @@ def _parse_iso_date(d_s: str):
         return None
 
 
+_MERGED_DAILY_LOCK = threading.Lock()
+_MERGED_DAILY_CACHE: dict = {"sig": None, "data": None}
+
+
 def build_merged_daily_fixtures(
     live_data: dict,
     up_df: pd.DataFrame,
@@ -919,6 +933,20 @@ def build_merged_daily_fixtures(
     hist_df: pd.DataFrame | None = None,
 ) -> list[dict]:
     """Merge live ESPN fixtures, ML upcoming rows, and 2026/27 recent historical results without duplicates."""
+    live_list_raw = live_data.get("live_fixtures") or []
+    sig = (
+        str(live_data.get("updated_utc") or ""),
+        len(live_list_raw),
+        id(up_df) if up_df is not None else 0,
+        len(up_df) if up_df is not None else 0,
+        id(hist_df) if hist_df is not None else 0,
+        len(hist_df) if hist_df is not None else 0,
+        sum(len(v) for v in (catalog or {}).values()),
+    )
+    with _MERGED_DAILY_LOCK:
+        if _MERGED_DAILY_CACHE["sig"] == sig and _MERGED_DAILY_CACHE["data"] is not None:
+            return _MERGED_DAILY_CACHE["data"]
+
     cat_idx = _catalog_played_lookup(catalog)
 
     # Index upcoming_fixtures.parquet by (_team_alias_key(home), _team_alias_key(away))
@@ -1102,6 +1130,9 @@ def build_merged_daily_fixtures(
                 "catalog_ref": cat_ref,
             })
 
+    with _MERGED_DAILY_LOCK:
+        _MERGED_DAILY_CACHE["sig"] = sig
+        _MERGED_DAILY_CACHE["data"] = merged
     return merged
 
 

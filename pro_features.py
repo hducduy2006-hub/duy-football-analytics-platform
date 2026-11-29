@@ -8,6 +8,7 @@ import unicodedata as _ud
 import urllib.parse
 import urllib.request
 from datetime import datetime
+from functools import lru_cache
 
 import numpy as np
 import pandas as pd
@@ -746,9 +747,16 @@ def get_user_prediction(username: str, match_id: str):
 # ==========================================================
 # 💶 3. CƠ SỞ DỮ LIỆU CHUYỂN NHƯỢNG & CHỈ SỐ FIFA (#38 & #14)
 # ==========================================================
+@lru_cache(maxsize=32768)
 def _ascii_key(text: str) -> str:
-    s = "".join(c for c in _ud.normalize("NFKD", str(text or "")) if not _ud.combining(c))
-    return " ".join(s.lower().replace('"', "'").replace(".", " ").replace("-", " ").split())
+    if not text:
+        return ""
+    raw = str(text)
+    if raw.isascii():
+        s = raw.lower()
+    else:
+        s = _ud.normalize("NFKD", raw).encode("ascii", "ignore").decode("ascii").lower()
+    return " ".join(s.replace('"', "'").replace(".", " ").replace("-", " ").split())
 
 
 def _parse_fifa_num(val, default=65.0) -> float:
@@ -2127,17 +2135,10 @@ def _render_dual_player_compare(
 
         idx = get_player_search_index()
         by_id = idx["by_id"]
-        top_stars = sorted(
+        top_stars = idx.get("top_stars") or sorted(
             idx["players"],
             key=lambda r: (-int(r.get("ovr") or 0), -int(r.get("apps") or 0), str(r.get("name") or "")),
         )[:40]
-        # Bảo đảm 2 ngôi sao mặc định (Mbappé & Haaland) luôn nằm sẵn trong danh sách gợi ý
-        seen_top = {r["id"] for r in top_stars}
-        for _feat_q in ("Kylian Mbappé", "Erling Haaland", "Lamine Yamal", "Mohamed Salah", "Lionel Messi"):
-            _hits = search_players(_feat_q, limit=1)
-            if _hits and _hits[0]["id"] not in seen_top:
-                top_stars.append(_hits[0])
-                seen_top.add(_hits[0]["id"])
 
         if not top_stars:
             st.info("Cơ sở dữ liệu cầu thủ hiện đang trống.")

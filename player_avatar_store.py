@@ -11,6 +11,7 @@ circular RGBA WebP thumbnails on a clean bright pearl-silver studio backdrop.
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import base64
+import functools
 import hashlib
 import html
 import io
@@ -103,31 +104,25 @@ _LIVE_CACHE: dict | None = None
 _B64_MEM_CACHE: dict[str, str] = {}
 _BG_TEMPLATE: Image.Image | None = None
 _CIRCLE_MASK_128: Image.Image | None = None
+_AVATAR_CHAR_TRANS = str.maketrans(
+    {
+        "ı": "i", "İ": "I", "ø": "o", "Ø": "O", "ł": "l", "Ł": "L",
+        "đ": "d", "Đ": "D", "ß": "ss", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE",
+    }
+)
+_AVATAR_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 
 
+@functools.lru_cache(maxsize=32768)
 def norm_name(s: str) -> str:
     txt = str(s or "").strip()
     if not txt:
         return ""
-    txt = (
-        txt.replace("ı", "i")
-        .replace("İ", "I")
-        .replace("ø", "o")
-        .replace("Ø", "O")
-        .replace("ł", "l")
-        .replace("Ł", "L")
-        .replace("đ", "d")
-        .replace("Đ", "D")
-        .replace("ß", "ss")
-        .replace("æ", "ae")
-        .replace("Æ", "AE")
-        .replace("œ", "oe")
-        .replace("Œ", "OE")
-    )
-    txt = unicodedata.normalize("NFKD", txt)
+    if txt.isascii():
+        return _AVATAR_NON_ALNUM_RE.sub(" ", txt.lower()).strip()
+    txt = unicodedata.normalize("NFKD", txt.translate(_AVATAR_CHAR_TRANS))
     txt = "".join(ch for ch in txt if not unicodedata.combining(ch))
-    txt = re.sub(r"[^a-z0-9]+", " ", txt.lower()).strip()
-    return txt
+    return _AVATAR_NON_ALNUM_RE.sub(" ", txt.lower()).strip()
 
 
 def norm_compact_key(s: str) -> str:
