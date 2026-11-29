@@ -724,24 +724,32 @@ def _resolve_and_store_single(player_name: str, team_name: str = "", allow_netwo
     uri = None
     source_tag = ""
 
-    # Local index lookup (~0ms) gives full name expansion ("J. Alvarez" -> "Julian Alvarez") + EA FC cutout fallback
+    # Local index lookup (~0ms) gives full name expansion ("J. Alvarez" -> "Julian Alvarez") + EA FC cutout
     ea_url, ea_disp, ea_sc = _lookup_ea_fc_portrait(player_name, team_name=team_name)
     is_initial_only = bool(norm_name(player_name).split() and len(norm_name(player_name).split()[0]) == 1)
 
-    # Tier 1: FotMob 2026/27 fresh full-face cutouts
-    if allow_network:
+    # Fast Tier 1: EA Sports FC 16,228 direct CDN studio cutouts (0 search API calls, ~120ms, never 403 on cloud!)
+    if allow_network and ea_url and ea_sc >= 58.0:
+        try:
+            raw = _download_bytes(ea_url, timeout=3.0)
+            uri = _process_image_bytes_to_circular_webp(raw, out_path)
+            if uri:
+                source_tag = "eafc"
+        except Exception:
+            uri = None
+
+    # Tier 2: FotMob 2026/27 full-face cutouts (when EA FC didn't match or failed)
+    if not uri and allow_network:
         fm_queries = []
         if is_initial_only and ea_disp and ea_sc >= 55.0:
             fm_queries.append((ea_disp, False))
         fm_queries.append((player_name, False))
-        if team_name and len(norm_name(player_name).split()) >= 2:
-            fm_queries.append((player_name, True))
         for fq, s_only in fm_queries:
             fm_url, _ = _lookup_fotmob_portrait(fq, team_name=team_name, surname_only=s_only)
             if not fm_url:
                 continue
             try:
-                raw = _download_bytes(fm_url, timeout=6.0)
+                raw = _download_bytes(fm_url, timeout=2.5)
                 uri = _process_image_bytes_to_circular_webp(raw, out_path)
                 if uri:
                     source_tag = "fotmob"
@@ -749,10 +757,10 @@ def _resolve_and_store_single(player_name: str, team_name: str = "", allow_netwo
             except Exception:
                 uri = None
 
-    # Tier 2: EA Sports FC 16,228 studio cutouts (fallback when FotMob unavailable or 403/404)
-    if not uri and ea_url and allow_network:
+    # Tier 2b: Lower-confidence EA FC fallback if FotMob also missed
+    if not uri and ea_url and allow_network and ea_sc < 58.0:
         try:
-            raw = _download_bytes(ea_url, timeout=7.0)
+            raw = _download_bytes(ea_url, timeout=3.0)
             uri = _process_image_bytes_to_circular_webp(raw, out_path)
             if uri:
                 source_tag = "eafc"
@@ -777,7 +785,7 @@ def _resolve_and_store_single(player_name: str, team_name: str = "", allow_netwo
         wiki_url = _lookup_wikipedia_portrait(player_name)
         if wiki_url:
             try:
-                raw = _download_bytes(wiki_url, timeout=6.0)
+                raw = _download_bytes(wiki_url, timeout=2.5)
                 uri = _process_image_bytes_to_circular_webp(raw, out_path)
                 if uri:
                     source_tag = "wikipedia"
@@ -796,8 +804,12 @@ def _resolve_and_store_single(player_name: str, team_name: str = "", allow_netwo
     return "", False
 
 
-def prefetch_match_avatars(players_with_teams: list[tuple[str, str]], max_workers: int = 12) -> int:
-    """Resolve and cache all missing player portraits for a match in parallel."""
+def prefetch_match_avatars(
+    players_with_teams: list[tuple[str, str]],
+    max_workers: int = 14,
+    max_wait_s: float | None = None,
+) -> int:
+    """Resolve and cache missing player portraits in parallel, with optional wall-clock cap."""
     if not players_with_teams:
         return 0
 
@@ -832,21 +844,72 @@ def prefetch_match_avatars(players_with_teams: list[tuple[str, str]], max_worker
 
     any_dirty = False
     resolved_count = 0
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futs = [pool.submit(_resolve_and_store_single, pn, tn, True) for pn, tn in to_fetch]
-        for fut in as_completed(futs):
-            try:
-                uri, dirty = fut.result()
-                if uri:
-                    resolved_count += 1
-                if dirty:
-                    any_dirty = True
-            except Exception:
-                continue
+    if max_wait_s is None:
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futs = [pool.submit(_resolve_and_store_single, pn, tn, True) for pn, tn in to_fetch]
+            for fut in as_completed(futs):
+                try:
+                    uri, dirty = fut.result()
+                    if uri:
+                        resolved_count += 1
+                    if dirty:
+                        any_dirty = True
+                except Exception:
+                    continue
+        if any_dirty:
+            _save_live_cache()
+        return resolved_count
 
+    # Bounded wait mode: wait up to max_wait_s so UI renders fast; let stragglers finish in background
+    from concurrent.futures import wait as _cf_wait
+
+    pool = ThreadPoolExecutor(max_workers=min(max_workers, len(to_fetch)))
+    futs = [pool.submit(_resolve_and_store_single, pn, tn, True) for pn, tn in to_fetch]
+    done, not_done = _cf_wait(futs, timeout=max(0.2, float(max_wait_s)))
+    for fut in done:
+        try:
+            uri, dirty = fut.result()
+            if uri:
+                resolved_count += 1
+            if dirty:
+                any_dirty = True
+        except Exception:
+            continue
     if any_dirty:
         _save_live_cache()
+
+    if not_done:
+        def _drain_bg():
+            bg_dirty = False
+            try:
+                for fut in as_completed(not_done):
+                    try:
+                        _, d_bg = fut.result()
+                        if d_bg:
+                            bg_dirty = True
+                    except Exception:
+                        continue
+            finally:
+                pool.shutdown(wait=False)
+                if bg_dirty:
+                    _save_live_cache()
+
+        threading.Thread(target=_drain_bg, daemon=True, name="avatar-drain-bg").start()
+    else:
+        pool.shutdown(wait=False)
     return resolved_count
+
+
+def prefetch_match_avatars_async(players_with_teams: list[tuple[str, str]], max_workers: int = 8) -> None:
+    """Fire-and-forget background warmup for bench/secondary portraits (0 ms UI block)."""
+    if not players_with_teams:
+        return
+    pairs_copy = list(players_with_teams)
+    threading.Thread(
+        target=lambda: prefetch_match_avatars(pairs_copy, max_workers=max_workers, max_wait_s=None),
+        daemon=True,
+        name="avatar-bench-bg",
+    ).start()
 
 
 def get_player_avatar_b64(player_name: str, team_name: str = "", allow_network: bool = True) -> str:

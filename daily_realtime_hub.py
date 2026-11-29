@@ -1776,7 +1776,8 @@ def _render_inline_live_viewer(live_now: list[dict], viewer_cfg: dict):
             _render_live_viewer_body(sel_slug, sel_eid, fb_match, force_once)
 
 
-def _open_full_match_center(m: dict):
+def _open_full_match_center_cb(m: dict):
+    """Callback 1 lượt rerun duy nhất (không vẽ lại ws_today rồi mới nhảy sang ws_match)."""
     cat_ref = m.get("catalog_ref")
     if cat_ref and m.get("state") == "post":
         st.session_state.pop("daily_match_center_fixture", None)
@@ -1786,6 +1787,10 @@ def _open_full_match_center(m: dict):
         st.session_state["daily_match_center_fixture"] = dict(m)
     st.session_state["return_to_ws_today"] = True
     st.session_state["pending_workspace"] = "ws_match"
+
+
+def _open_full_match_center(m: dict):
+    _open_full_match_center_cb(m)
     st.rerun()
 
 
@@ -1885,8 +1890,14 @@ def _render_match_row_card(m: dict, now_ts: float, btn_key: str, show_date_badge
     with col_act:
         if state == "in" and has_espn:
             b_full, b_quick = st.columns([1.15, 0.85], gap="small")
-            if b_full.button("🔴 Xem trận Live", key=btn_key, type="primary", width="stretch"):
-                _open_full_match_center(m)
+            b_full.button(
+                "🔴 Xem trận Live",
+                key=btn_key,
+                type="primary",
+                width="stretch",
+                on_click=_open_full_match_center_cb,
+                args=(m,),
+            )
             b_quick.button(
                 "🔴 Đang xem" if is_viewing else "⚡ Xem nhanh",
                 key=f"{btn_key}_qk",
@@ -1897,18 +1908,38 @@ def _render_match_row_card(m: dict, now_ts: float, btn_key: str, show_date_badge
             )
         elif state == "pre":
             b_full, b_ai = st.columns([1.25, 0.75], gap="small")
-            if b_full.button("🏟️ Xem trận", key=btn_key, type="primary", width="stretch"):
-                _open_full_match_center(m)
-            if b_ai.button("🔮 AI", key=f"{btn_key}_ai", help="Mở Trung tâm AI & Bộ quét kèo", width="stretch"):
-                _jump_to_prematch(m)
-                st.rerun()
+            b_full.button(
+                "🏟️ Xem trận",
+                key=btn_key,
+                type="primary",
+                width="stretch",
+                on_click=_open_full_match_center_cb,
+                args=(m,),
+            )
+            b_ai.button(
+                "🔮 AI",
+                key=f"{btn_key}_ai",
+                help="Mở Trung tâm AI & Bộ quét kèo",
+                width="stretch",
+                on_click=_jump_to_prematch,
+                args=(m,),
+            )
         else:
-            if st.button("🏟️ Xem trận", key=btn_key, type="primary", width="stretch"):
-                _open_full_match_center(m)
+            st.button(
+                "🏟️ Xem trận",
+                key=btn_key,
+                type="primary",
+                width="stretch",
+                on_click=_open_full_match_center_cb,
+                args=(m,),
+            )
 
 
 @st.fragment
 def _render_daily_schedule_fragment(fixtures: list[dict], updated_vn: str, ui_lang: str):
+    _pw_frag = st.session_state.get("pending_workspace")
+    if _pw_frag and _pw_frag != "ws_today":
+        st.rerun(scope="app")
     now_vn = datetime.now(VN_TZ)
     today_date = now_vn.date()
     today_str = today_date.strftime("%Y-%m-%d")

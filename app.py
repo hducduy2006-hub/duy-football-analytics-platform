@@ -52,6 +52,7 @@ from player_avatar_store import (
     get_player_avatar_b64,
     make_broadcast_bust_svg,
     prefetch_match_avatars,
+    prefetch_match_avatars_async,
 )
 
 # --- CẤU HÌNH GIAO DIỆN CHUẨN SOFASCORE / FOTMOB ---
@@ -1289,12 +1290,12 @@ def _load_photo_b64(fpath):
         return None
 
 @st.cache_data(show_spinner=False, max_entries=4096)
-def get_player_avatar(p_name, is_home, team_name=""):
+def get_player_avatar(p_name, is_home, team_name="", allow_network=False):
     if not p_name:
         p_name = "Unknown"
 
-    # Priority 1-4: Real circular studio WebP portrait (EA FC 16k+ -> FotMob -> Legacy archive -> Wikipedia)
-    real_uri = get_player_avatar_b64(p_name, team_name=team_name, allow_network=True)
+    # Priority 1-4: Instant local/cached circular WebP (network prefetch is batched in parallel!)
+    real_uri = get_player_avatar_b64(p_name, team_name=team_name, allow_network=allow_network)
     if real_uri:
         return real_uri
 
@@ -4353,8 +4354,13 @@ def _compute_match_lineups_cached(
     h_players = _resolve_ordered_players(home_team, _home_events, _custom_lineups)
     a_players = _resolve_ordered_players(away_team, _away_events, _custom_lineups)
     prefetch_match_avatars(
-        [(str(p), home_team) for p in h_players] + [(str(p), away_team) for p in a_players]
+        [(str(p), home_team) for p in h_players[:11]] + [(str(p), away_team) for p in a_players[:11]],
+        max_workers=16,
+        max_wait_s=1.8,
     )
+    _extra_sub_pairs = [(str(p), home_team) for p in h_players[11:]] + [(str(p), away_team) for p in a_players[11:]]
+    if _extra_sub_pairs:
+        prefetch_match_avatars_async(_extra_sub_pairs, max_workers=8)
     h_tactics = (_custom_lineups or {}).get(home_team)
     a_tactics = (_custom_lineups or {}).get(away_team)
     h_ev_map = dict(tuple(_home_events.groupby('player_name', sort=False))) if (not _home_events.empty and 'player_name' in _home_events.columns) else {}
@@ -5138,6 +5144,14 @@ def _render_subs_and_bench_section():
 
     home_bench, home_outgoing, home_injuries, home_has_roster, home_has_sub_data, home_has_injury_data = _team_substitution_status(home_events, match_squads.get(current_match['home_team']), ordered_players=home_players)
     away_bench, away_outgoing, away_injuries, away_has_roster, away_has_sub_data, away_has_injury_data = _team_substitution_status(away_events, match_squads.get(current_match['away_team']), ordered_players=away_players)
+    # Làm nóng ngầm ảnh cầu thủ dự bị (không chặn hiển thị trận đấu!)
+    _bench_warm_pairs = [
+        (it["name"], current_match["home_team"]) for it in (home_bench + home_outgoing + home_injuries) if it.get("name")
+    ] + [
+        (it["name"], current_match["away_team"]) for it in (away_bench + away_outgoing + away_injuries) if it.get("name")
+    ]
+    if _bench_warm_pairs:
+        prefetch_match_avatars_async(_bench_warm_pairs, max_workers=8)
     col_home_status, col_away_status = st.columns(2, gap="medium")
 
     for status_col, team_name, is_home, substitutes, outgoing_players, injuries in [
