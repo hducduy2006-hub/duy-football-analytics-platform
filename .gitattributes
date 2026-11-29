@@ -1,0 +1,2 @@
+# Ensure shell scripts always stay Unix LF so Azure Linux / Docker never fail with '\r'
+*.sh text eol=lf
