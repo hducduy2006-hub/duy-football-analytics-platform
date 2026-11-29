@@ -46,7 +46,11 @@ from prematch_research import (
     render_single_upcoming_dossier,
 )
 from daily_realtime_hub import render_daily_realtime_home
-from daily_match_center_bridge import build_full_match_center_bundle
+from daily_match_center_bridge import (
+    build_full_match_center_bundle,
+    format_position_vi,
+    lookup_player_position_sb,
+)
 from entity_explorer import render_entity_explorer_workspace
 from team_logos_store import get_team_logo_url
 from player_avatar_store import (
@@ -5025,7 +5029,7 @@ def run_app():
         st.markdown('<div style="margin: 14px 0 8px; border-top: 1px solid #1E293B;"></div>', unsafe_allow_html=True)
         st.markdown("#### 👥 Thay người & Danh sách dự bị")
 
-        def _team_substitution_status(team_events, team_squad, ordered_players=None):
+        def _team_substitution_status(team_events, team_squad, ordered_players=None, team_name=""):
             """Combine the full roster with event substitutions to label on/off/unplayed players."""
             if 'type_name' not in team_events.columns:
                 return [], [], [], False, False, False
@@ -5136,12 +5140,20 @@ def run_app():
                         entered = bool(entry or player.get('entered'))
                         minute = (entry or {}).get('minute') or _clock_minute_label(player.get('minute_in'))
                         replacement_for = _player_display_name((entry or {}).get('counterpart', '')) if (entry or {}).get('counterpart') else ''
+                        raw_pos = str(player.get('position') or '').strip()
+                        pos_vi = format_position_vi(raw_pos)
+                        if not pos_vi:
+                            pos_vi = format_position_vi(lookup_player_position_sb(name, team_name, SAMPLE_DIR))
+                        if entered:
+                            sub_detail = f"Thay {replacement_for}" if replacement_for else (f"{pos_vi} · Đã vào sân" if pos_vi else "Đã vào sân")
+                        else:
+                            sub_detail = pos_vi or "Cầu thủ dự bị"
                         bench.append({
                             'name': name,
                             'minute': minute if entered else '',
                             'status_label': '⬆ VÀO SÂN' if entered else 'DỰ BỊ',
                             'status_color': '#00D66C' if entered else '#94A3B8',
-                            'detail': f"Thay {replacement_for}" if entered and replacement_for else ('Đã vào sân' if entered else 'Chưa vào sân'),
+                            'detail': sub_detail,
                             'sort_minute': int(minute[:-1]) if minute.endswith('′') and minute[:-1].isdigit() else 9999,
                         })
 
@@ -5223,8 +5235,8 @@ def run_app():
                 unsafe_allow_html=True
             )
 
-        home_bench, home_outgoing, home_injuries, home_has_roster, home_has_sub_data, home_has_injury_data = _team_substitution_status(home_events, match_squads.get(current_match['home_team']), ordered_players=home_players)
-        away_bench, away_outgoing, away_injuries, away_has_roster, away_has_sub_data, away_has_injury_data = _team_substitution_status(away_events, match_squads.get(current_match['away_team']), ordered_players=away_players)
+        home_bench, home_outgoing, home_injuries, home_has_roster, home_has_sub_data, home_has_injury_data = _team_substitution_status(home_events, match_squads.get(current_match['home_team']), ordered_players=home_players, team_name=current_match['home_team'])
+        away_bench, away_outgoing, away_injuries, away_has_roster, away_has_sub_data, away_has_injury_data = _team_substitution_status(away_events, match_squads.get(current_match['away_team']), ordered_players=away_players, team_name=current_match['away_team'])
         # Làm nóng ngầm ảnh cầu thủ dự bị (không chặn hiển thị trận đấu!)
         _bench_warm_pairs = [
             (it["name"], current_match["home_team"]) for it in (home_bench + home_outgoing + home_injuries) if it.get("name")

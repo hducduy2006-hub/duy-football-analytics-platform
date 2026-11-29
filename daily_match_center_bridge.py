@@ -4,14 +4,16 @@ full 6-tab NCKH TUD65 Match Center (`ws_match`): Lineups/Ratings, Stats, Shot Ma
 Player Heat/Pass Map, Passing Network, and AI/Live Timeline.
 """
 
-from collections import OrderedDict
+from collections import Counter, OrderedDict, defaultdict
 from datetime import datetime, timezone
 import hashlib
 import math
 import os
 import random
+import re
 import threading
 import time as _time
+import unicodedata as _ud
 
 import pandas as pd
 import streamlit as st
@@ -85,8 +87,13 @@ _ESPN_POS_MAP = {
 }
 
 
+_SUB_PLACEHOLDER_POS = {"", "SUB", "SUBSTITUTE", "RES", "RESERVE", "BENCH", "NAN", "NONE"}
+
+
 def _map_espn_pos_to_sb(pos_abbr: str) -> str:
     p = str(pos_abbr or "").strip().upper()
+    if p in _SUB_PLACEHOLDER_POS:
+        return ""
     if p in _ESPN_POS_MAP:
         return _ESPN_POS_MAP[p]
     if p.startswith("G"):
@@ -108,6 +115,200 @@ def _map_espn_pos_to_sb(pos_abbr: str) -> str:
     if "R" in p:
         return "Right Center Midfield"
     return "Center Midfield"
+
+
+_POS_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _pos_norm_name(text: str) -> str:
+    if not text:
+        return ""
+    raw = str(text)
+    if raw.isascii():
+        return _POS_NON_ALNUM_RE.sub(" ", raw.lower()).strip()
+    decomposed = _ud.normalize("NFKD", raw).encode("ascii", "ignore").decode("ascii").lower()
+    return _POS_NON_ALNUM_RE.sub(" ", decomposed).strip()
+
+
+@st.cache_resource(show_spinner=False)
+def _load_player_position_index(sample_dir: str) -> dict:
+    """Fast O(1) lookup index of primary playing positions from 2025/26-2026/27 Opta lineups."""
+    cnt_exact: dict[str, Counter] = defaultdict(Counter)
+    cnt_init: dict[str, Counter] = defaultdict(Counter)
+    cnt_club_last: dict[tuple[str, str], Counter] = defaultdict(Counter)
+    cnt_last: dict[str, Counter] = defaultdict(Counter)
+
+    paths = [
+        os.path.join(sample_dir, "opta_modern", "modern_lineups.parquet"),
+        os.path.join(sample_dir, "opta_ucl", "ucl_lineups.parquet"),
+    ]
+    for p_path in paths:
+        if not os.path.isfile(p_path):
+            continue
+        try:
+            df = pd.read_parquet(p_path, columns=["player_name", "team_name", "position", "position_side"])
+        except Exception:
+            continue
+        if df.empty:
+            continue
+        for pn, tn, pos, side in zip(
+            df["player_name"].tolist(),
+            df["team_name"].tolist(),
+            df["position"].fillna("").tolist(),
+            df["position_side"].fillna("").tolist(),
+        ):
+            pos_s = str(pos or "").strip()
+            if not pos_s or pos_s.upper() in _SUB_PLACEHOLDER_POS:
+                continue
+            k = _pos_norm_name(pn)
+            if not k:
+                continue
+            sb_pos = _map_opta_tactical_pos(pos_s, str(side or "").strip())
+            if not sb_pos:
+                continue
+            cnt_exact[k][sb_pos] += 1
+            parts = k.split()
+            tk = _team_alias_key(tn)
+            if parts:
+                last_tok = parts[-1]
+                if len(parts) >= 2:
+                    cnt_init[f"{parts[0][0]} {' '.join(parts[1:])}"][sb_pos] += 1
+                    if len(parts) >= 3:
+                        cnt_init[" ".join(parts[1:])][sb_pos] += 1
+                        cnt_init[f"{parts[0][0]} {last_tok}"][sb_pos] += 1
+                if tk:
+                    cnt_club_last[(tk, last_tok)][sb_pos] += 1
+                cnt_last[last_tok][sb_pos] += 1
+
+    return {
+        "exact": {k: c.most_common(1)[0][0] for k, c in cnt_exact.items()},
+        "init": {k: c.most_common(1)[0][0] for k, c in cnt_init.items()},
+        "club_last": {k: c.most_common(1)[0][0] for k, c in cnt_club_last.items()},
+        "last": {k: c.most_common(1)[0][0] for k, c in cnt_last.items()},
+    }
+
+
+def lookup_player_position_sb(player_name: str, team_name: str = "", sample_dir: str = "") -> str:
+    """Resolve a player's real 2025/26-2026/27 playing position (StatsBomb canonical name)."""
+    k = _pos_norm_name(player_name)
+    if not k:
+        return ""
+    if not sample_dir:
+        sample_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sample_data")
+    idx = _load_player_position_index(sample_dir)
+
+    hit = idx["exact"].get(k)
+    if hit:
+        return hit
+
+    parts = k.split()
+    tk = _team_alias_key(team_name) if team_name else ""
+    if len(parts) >= 2:
+        init_rest = f"{parts[0][0]} {' '.join(parts[1:])}"
+        hit = idx["exact"].get(init_rest) or idx["init"].get(init_rest)
+        if hit:
+            return hit
+        if len(parts) >= 3:
+            for cand in (" ".join(parts[1:]), f"{parts[0][0]} {parts[-1]}"):
+                hit = idx["exact"].get(cand) or idx["init"].get(cand)
+                if hit:
+                    return hit
+
+    if parts:
+        last_tok = parts[-1]
+        if tk:
+            hit = idx["club_last"].get((tk, last_tok))
+            if hit:
+                return hit
+            for (ck, lt), val in idx["club_last"].items():
+                if lt == last_tok and (tk in ck or ck in tk):
+                    return val
+        if len(last_tok) >= 4:
+            hit = idx["last"].get(last_tok)
+            if hit:
+                return hit
+    return ""
+
+
+_POS_VI_LABELS = {
+    "goalkeeper": "Thủ môn (GK)",
+    "gk": "Thủ môn (GK)",
+    "right back": "Hậu vệ phải (RB)",
+    "rb": "Hậu vệ phải (RB)",
+    "left back": "Hậu vệ trái (LB)",
+    "lb": "Hậu vệ trái (LB)",
+    "right wing back": "Hậu vệ biên phải (RWB)",
+    "rwb": "Hậu vệ biên phải (RWB)",
+    "left wing back": "Hậu vệ biên trái (LWB)",
+    "lwb": "Hậu vệ biên trái (LWB)",
+    "wing back": "Hậu vệ biên (WB)",
+    "center back": "Trung vệ (CB)",
+    "centre back": "Trung vệ (CB)",
+    "right center back": "Trung vệ (CB)",
+    "left center back": "Trung vệ (CB)",
+    "cb": "Trung vệ (CB)",
+    "rcb": "Trung vệ (CB)",
+    "lcb": "Trung vệ (CB)",
+    "defender": "Hậu vệ (DF)",
+    "df": "Hậu vệ (DF)",
+    "center defensive midfield": "Tiền vệ trụ (CDM)",
+    "right defensive midfield": "Tiền vệ trụ (CDM)",
+    "left defensive midfield": "Tiền vệ trụ (CDM)",
+    "defensive midfielder": "Tiền vệ trụ (CDM)",
+    "cdm": "Tiền vệ trụ (CDM)",
+    "dm": "Tiền vệ trụ (CDM)",
+    "center midfield": "Tiền vệ trung tâm (CM)",
+    "right center midfield": "Tiền vệ trung tâm (CM)",
+    "left center midfield": "Tiền vệ trung tâm (CM)",
+    "midfielder": "Tiền vệ (CM)",
+    "cm": "Tiền vệ trung tâm (CM)",
+    "mf": "Tiền vệ (MF)",
+    "right midfield": "Tiền vệ phải (RM)",
+    "rm": "Tiền vệ phải (RM)",
+    "left midfield": "Tiền vệ trái (LM)",
+    "lm": "Tiền vệ trái (LM)",
+    "center attacking midfield": "Tiền vệ công (CAM)",
+    "right attacking midfield": "Tiền vệ công (CAM)",
+    "left attacking midfield": "Tiền vệ công (CAM)",
+    "attacking midfielder": "Tiền vệ công (CAM)",
+    "cam": "Tiền vệ công (CAM)",
+    "am": "Tiền vệ công (CAM)",
+    "right wing": "Tiền đạo cánh phải (RW)",
+    "rw": "Tiền đạo cánh phải (RW)",
+    "rf": "Tiền đạo cánh phải (RW)",
+    "left wing": "Tiền đạo cánh trái (LW)",
+    "lw": "Tiền đạo cánh trái (LW)",
+    "lf": "Tiền đạo cánh trái (LW)",
+    "second striker": "Hộ công (SS)",
+    "secondary striker": "Hộ công (SS)",
+    "ss": "Hộ công (SS)",
+    "center forward": "Trung phong (ST)",
+    "right center forward": "Trung phong (ST)",
+    "left center forward": "Trung phong (ST)",
+    "striker": "Trung phong (ST)",
+    "forward": "Tiền đạo (FW)",
+    "cf": "Trung phong (ST)",
+    "st": "Trung phong (ST)",
+    "fw": "Tiền đạo (FW)",
+}
+
+
+def format_position_vi(raw_pos: str) -> str:
+    """Format a canonical/FIFA/ESPN position string into a crisp Vietnamese + code label."""
+    s = str(raw_pos or "").strip()
+    if not s or s.upper() in _SUB_PLACEHOLDER_POS:
+        return ""
+    low = s.lower().strip()
+    if low in _POS_VI_LABELS:
+        return _POS_VI_LABELS[low]
+    # Handle space-separated FIFA preferred positions like "CDM CM" -> take primary token
+    first_tok = low.split()[0]
+    if first_tok in _POS_VI_LABELS:
+        return _POS_VI_LABELS[first_tok]
+    mapped = _map_espn_pos_to_sb(s)
+    if mapped and mapped.lower() in _POS_VI_LABELS:
+        return _POS_VI_LABELS[mapped.lower()]
+    return s
 
 
 def _build_fallback_xi(team_name: str) -> dict:
@@ -247,7 +448,9 @@ def _match_player_name(target: str, pool: list[str]) -> str:
     return ""
 
 
-def _roster_to_lineup_and_squad(espn_roster: dict | None, fallback_team_name: str, xi_index: dict):
+def _roster_to_lineup_and_squad(
+    espn_roster: dict | None, fallback_team_name: str, xi_index: dict, sample_dir: str = ""
+):
     if espn_roster and (espn_roster.get("starters") or []):
         starters = []
         squad_players = []
@@ -255,7 +458,9 @@ def _roster_to_lineup_and_squad(espn_roster: dict | None, fallback_team_name: st
             pname = str(p.get("name") or p.get("short_name") or "").strip()
             if not pname:
                 continue
-            sb_pos = _map_espn_pos_to_sb(p.get("pos", ""))
+            sb_pos = _map_espn_pos_to_sb(p.get("pos", "")) or lookup_player_position_sb(
+                pname, fallback_team_name, sample_dir
+            ) or "Center Midfield"
             jersey = int(p["jersey"]) if str(p.get("jersey", "")).isdigit() else ""
             starters.append({"name": pname, "position": sb_pos, "jersey_number": jersey})
             squad_players.append({
@@ -275,7 +480,9 @@ def _roster_to_lineup_and_squad(espn_roster: dict | None, fallback_team_name: st
             pname = str(p.get("name") or p.get("short_name") or "").strip()
             if not pname:
                 continue
-            sb_pos = _map_espn_pos_to_sb(p.get("pos", ""))
+            sb_pos = _map_espn_pos_to_sb(p.get("pos", "")) or lookup_player_position_sb(
+                pname, fallback_team_name, sample_dir
+            )
             jersey = int(p["jersey"]) if str(p.get("jersey", "")).isdigit() else ""
             entered = bool(p.get("subbed_in"))
             squad_players.append({
@@ -746,8 +953,8 @@ def _build_full_match_center_bundle_uncached(fixture: dict, sample_dir: str, for
             and a_ros and len(a_ros.get("starters") or []) >= 11
         )
         xi_use = _get_xi_index() if need_xi else {}
-        h_lu, h_sq = _roster_to_lineup_and_squad(h_ros, ht, xi_use)
-        a_lu, a_sq = _roster_to_lineup_and_squad(a_ros, at, xi_use)
+        h_lu, h_sq = _roster_to_lineup_and_squad(h_ros, ht, xi_use, sample_dir=sample_dir)
+        a_lu, a_sq = _roster_to_lineup_and_squad(a_ros, at, xi_use, sample_dir=sample_dir)
         custom_lineups = {ht: h_lu, at: a_lu}
         match_squads = {ht: h_sq, at: a_sq}
 
@@ -882,8 +1089,8 @@ def _build_full_match_center_bundle_uncached(fixture: dict, sample_dir: str, for
                 h_ros_pre, a_ros_pre = rs_pre[0], rs_pre[1]
 
     xi_index_pre = _get_xi_index()
-    h_lu, h_sq = _roster_to_lineup_and_squad(h_ros_pre, ht, xi_index_pre)
-    a_lu, a_sq = _roster_to_lineup_and_squad(a_ros_pre, at, xi_index_pre)
+    h_lu, h_sq = _roster_to_lineup_and_squad(h_ros_pre, ht, xi_index_pre, sample_dir=sample_dir)
+    a_lu, a_sq = _roster_to_lineup_and_squad(a_ros_pre, at, xi_index_pre, sample_dir=sample_dir)
     custom_lineups = {ht: h_lu, at: a_lu}
     match_squads = {ht: h_sq, at: a_sq}
 
