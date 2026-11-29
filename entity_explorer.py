@@ -1142,17 +1142,18 @@ def _render_player_profile(entity: dict, catalog: dict, ui_lang: str) -> None:
 
 def render_entity_explorer_workspace(catalog: dict, ui_lang: str = "vi") -> None:
     """Dedicated SofaScore/FotMob-style Team & Player Search + Profile Explorer."""
-    top_l, top_r = st.columns([1.4, 3.6])
-    with top_l:
-        if st.button("← Quay lại Lịch Đấu Hôm Nay", key="exp_back_today", width="stretch"):
-            st.session_state["pending_workspace"] = "ws_today"
-            st.rerun()
-    with top_r:
-        st.markdown(
-            '<div style="font-size:19px;font-weight:900;color:#F8FAFC;padding-top:4px;">'
-            "🔍 Khám Phá Đội Bóng & Cầu Thủ</div>",
-            unsafe_allow_html=True,
-        )
+    with st.container(key="sticky_top_nav_explore"):
+        top_l, top_r = st.columns([1.4, 3.6], gap="small", vertical_alignment="center")
+        with top_l:
+            if st.button("← Quay lại Lịch Đấu Hôm Nay", key="exp_back_today", width="stretch"):
+                st.session_state["pending_workspace"] = "ws_today"
+                st.rerun()
+        with top_r:
+            st.markdown(
+                '<div style="font-size:16px;font-weight:900;color:#F8FAFC;line-height:1.2;">'
+                "🔍 Khám Phá Đội Bóng & Cầu Thủ</div>",
+                unsafe_allow_html=True,
+            )
 
     c_mode, c_q = st.columns([1.2, 2.8])
     with c_mode:

@@ -161,7 +161,7 @@ st.markdown("""
         padding-top: 0.9rem !important;
     }
     @media (min-width: 992px) {
-        [data-testid="stSidebar"] {
+        [data-testid="stSidebar"][aria-expanded="true"] {
             min-width: 314px !important;
             width: 314px !important;
         }
@@ -353,6 +353,51 @@ st.markdown("""
     .stButton > button:active, .stLinkButton > a:active, [data-testid="stPopover"] > button:active, [data-testid="stDownloadButton"] > button:active {
         transform: scale(0.972) !important;
         background: #1D2B42 !important;
+    }
+
+    /* ============================================================
+       STICKY TOP NAVIGATION BAR (FOLLOWS SCROLL ACROSS ALL SUB-PAGES)
+       ============================================================ */
+    [data-testid="stMainBlockContainer"],
+    [data-testid="stMainBlockContainer"] > div,
+    [data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"]:has([class*="st-key-sticky_top_nav"]) {
+        overflow: visible !important;
+    }
+    [data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"] > [class*="st-key-sticky_top_nav"],
+    [data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"] > div:has(> [class*="st-key-sticky_top_nav"]),
+    [data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"] > div:has(> div > [class*="st-key-sticky_top_nav"]) {
+        position: sticky !important;
+        top: 0 !important;
+        z-index: 990 !important;
+        margin-bottom: 0.45rem !important;
+    }
+    [class*="st-key-sticky_top_nav"] {
+        background: rgba(9, 13, 22, 0.94) !important;
+        backdrop-filter: blur(14px) !important;
+        -webkit-backdrop-filter: blur(14px) !important;
+        border: 1px solid rgba(56, 189, 248, 0.24) !important;
+        border-top: 1px solid rgba(9, 13, 22, 0.96) !important;
+        border-radius: 0 0 12px 12px !important;
+        padding: 8px 10px 7px !important;
+        box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55), inset 0 -1px 0 rgba(56, 189, 248, 0.14) !important;
+    }
+    @media (max-width: 1560px) {
+        [data-testid="stAppViewContainer"]:has([data-testid="stExpandSidebarButton"]) [class*="st-key-sticky_top_nav"],
+        [data-testid="stAppViewContainer"]:has([data-testid="collapsedControl"]) [class*="st-key-sticky_top_nav"] {
+            padding-left: 44px !important;
+        }
+    }
+    [class*="st-key-sticky_top_nav"] [data-testid="stHorizontalBlock"] {
+        align-items: center !important;
+    }
+    [class*="st-key-sticky_top_nav"] [data-testid="stSelectbox"],
+    [class*="st-key-sticky_top_nav"] .stButton > button {
+        margin: 0 !important;
+    }
+    @media (max-width: 768px) {
+        [class*="st-key-sticky_top_nav"] {
+            padding: 6px 7px !important;
+        }
     }
 
     /* ============================================================
@@ -4514,7 +4559,7 @@ motm_clean_html = (
     if motm_player else ""
 )
 
-if active_workspace == "ws_match" and (st.session_state.get("return_to_ws_today") or _daily_mc_loaded):
+if active_workspace == "ws_match":
     _playlist = [dict(x) for x in (st.session_state.get("daily_day_playlist") or []) if isinstance(x, dict)]
     _opt_keys = []
     _item_by_opt = {}
@@ -4568,43 +4613,58 @@ if active_workspace == "ws_match" and (st.session_state.get("return_to_ws_today"
         st.session_state["return_to_ws_today"] = True
         st.session_state["pending_workspace"] = "ws_match"
 
-    _back_cols = st.columns([1.35, 1.95, 1.0, 1.25], gap="small")
-    if _back_cols[0].button("← Quay lại Lịch Đấu Hôm Nay", key="mc_back_to_today", width="stretch"):
-        st.session_state.pop("daily_match_center_fixture", None)
-        st.session_state.pop("return_to_ws_today", None)
-        st.session_state["pending_workspace"] = "ws_today"
-        st.rerun()
-
-    if len(_opt_keys) > 1:
-        if _cur_opt_key in _opt_keys and st.session_state.get("mc_quick_day_switch") != _cur_opt_key:
-            st.session_state["mc_quick_day_switch"] = _cur_opt_key
-        elif st.session_state.get("mc_quick_day_switch") not in _opt_keys:
-            st.session_state["mc_quick_day_switch"] = _opt_keys[0]
-        _back_cols[1].selectbox(
-            "Chuyển nhanh trận khác:",
-            _opt_keys,
-            format_func=lambda k: _lbl_by_opt.get(k, k),
-            key="mc_quick_day_switch",
-            label_visibility="collapsed",
-            on_change=_on_mc_quick_switch,
-        )
-
-    if current_match.get("live_state") == "in":
-        if _back_cols[2].button("🔄 Cập nhật Live", key="mc_refresh_live", type="primary", width="stretch"):
-            st.session_state["daily_mc_force_refresh"] = True
+    with st.container(key="sticky_top_nav_match"):
+        _back_cols = st.columns([1.35, 1.95, 1.0, 1.25], gap="small", vertical_alignment="center")
+        if _back_cols[0].button("← Quay lại Lịch Đấu Hôm Nay", key="mc_back_to_today", width="stretch"):
+            st.session_state.pop("daily_match_center_fixture", None)
+            st.session_state.pop("return_to_ws_today", None)
+            st.session_state["pending_workspace"] = "ws_today"
             st.rerun()
-        if current_match.get("fetched_vn"):
-            st.caption(f"🔴 Đồng bộ trực tiếp ESPN · {current_match['fetched_vn']}")
-    if _daily_mc_loaded and (_meta_ov.get("upcoming_match_id") or current_match.get("live_state") in ("in", "pre")):
-        if _back_cols[3].button("🔮 Trung Tâm AI", key="mc_jump_prematch", width="stretch"):
-            if _meta_ov.get("upcoming_match_id"):
-                st.session_state["jump_upcoming_match_id"] = str(_meta_ov["upcoming_match_id"])
-            else:
-                st.session_state["jump_custom_home"] = current_match["home_team"]
-                st.session_state["jump_custom_away"] = current_match["away_team"]
-                st.session_state["prematch_tabs_sel"] = "⚡ Ghép 2 Đội"
-            st.session_state["pending_workspace"] = "ws_prematch"
-            st.rerun()
+
+        if len(_opt_keys) > 1:
+            if _cur_opt_key in _opt_keys and st.session_state.get("mc_quick_day_switch") != _cur_opt_key:
+                st.session_state["mc_quick_day_switch"] = _cur_opt_key
+            elif st.session_state.get("mc_quick_day_switch") not in _opt_keys:
+                st.session_state["mc_quick_day_switch"] = _opt_keys[0]
+            _back_cols[1].selectbox(
+                "Chuyển nhanh trận khác:",
+                _opt_keys,
+                format_func=lambda k: _lbl_by_opt.get(k, k),
+                key="mc_quick_day_switch",
+                label_visibility="collapsed",
+                on_change=_on_mc_quick_switch,
+            )
+        else:
+            _nav_sc = (
+                "vs"
+                if current_match.get("is_upcoming_preview")
+                else f"{current_match.get('home_score', 0)} - {current_match.get('away_score', 0)}"
+            )
+            _back_cols[1].markdown(
+                f'<div style="text-align:center;font-size:13px;font-weight:800;color:#F8FAFC;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'
+                f'⚽ {html.escape(str(current_match.get("home_team") or ""))} '
+                f'<span style="color:#38BDF8;padding:0 5px;">{html.escape(_nav_sc)}</span> '
+                f'{html.escape(str(current_match.get("away_team") or ""))}</div>',
+                unsafe_allow_html=True,
+            )
+
+        if current_match.get("live_state") == "in":
+            if _back_cols[2].button("🔄 Cập nhật Live", key="mc_refresh_live", type="primary", width="stretch"):
+                st.session_state["daily_mc_force_refresh"] = True
+                st.rerun()
+        if _daily_mc_loaded and (_meta_ov.get("upcoming_match_id") or current_match.get("live_state") in ("in", "pre")):
+            if _back_cols[3].button("🔮 Trung Tâm AI", key="mc_jump_prematch", width="stretch"):
+                if _meta_ov.get("upcoming_match_id"):
+                    st.session_state["jump_upcoming_match_id"] = str(_meta_ov["upcoming_match_id"])
+                else:
+                    st.session_state["jump_custom_home"] = current_match["home_team"]
+                    st.session_state["jump_custom_away"] = current_match["away_team"]
+                    st.session_state["prematch_tabs_sel"] = "⚡ Ghép 2 Đội"
+                st.session_state["pending_workspace"] = "ws_prematch"
+                st.rerun()
+
+    if current_match.get("live_state") == "in" and current_match.get("fetched_vn"):
+        st.caption(f"🔴 Đồng bộ trực tiếp ESPN · {current_match['fetched_vn']}")
 
 if current_match.get("kickoff_disp"):
     match_date_label = html.escape(str(current_match["kickoff_disp"]))

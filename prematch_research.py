@@ -1850,12 +1850,18 @@ def render_prematch_research_workspace(
     hist_df = load_historical_xg_df()
     espn_cache = get_synced_espn_results()
 
-    hl, hr = st.columns([4.0, 1.2])
-    with hl:
-        st.markdown("### 🔮 Trung Tâm AI & Dự Đoán")
-        st.caption(f"{len(up_df):,} trận sắp đá · 13 giải")
-    with hr:
-        if st.button("🔄 Đồng bộ Live", width="stretch", key="btn_sync_espn_live"):
+    with st.container(key="sticky_top_nav_prematch"):
+        hb, hl, hr = st.columns([1.35, 2.75, 1.15], gap="small", vertical_alignment="center")
+        if hb.button("← Quay lại Lịch Đấu Hôm Nay", key="pm_back_to_today", width="stretch"):
+            st.session_state["pending_workspace"] = "ws_today"
+            st.rerun()
+        hl.markdown(
+            f'<div style="font-size:15.5px;font-weight:900;color:#F8FAFC;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'
+            f'🔮 Trung Tâm AI & Dự Đoán '
+            f'<span style="font-size:11.5px;font-weight:600;color:#94A3B8;">· {len(up_df):,} trận sắp đá · 13 giải</span></div>',
+            unsafe_allow_html=True,
+        )
+        if hr.button("🔄 Đồng bộ Live", width="stretch", key="btn_sync_espn_live"):
             with st.spinner("Đang cập nhật kèo, tỷ số & lịch Live từ ESPN..."):
                 get_synced_espn_results(force_refresh=True)
                 ok, msg = refresh_espn_live_now()

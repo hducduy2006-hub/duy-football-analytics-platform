@@ -2478,7 +2478,15 @@ def render_live_and_multimatch_workspace(
     all_selectable_players: list = None,
     render_stat_bar_fn=None,
 ):
-    st.markdown("### 📡 Trực Tiếp & Tiện Ích")
+    with st.container(key="sticky_top_nav_live"):
+        lv_b, lv_t = st.columns([1.35, 3.65], gap="small", vertical_alignment="center")
+        if lv_b.button("← Quay lại Lịch Đấu Hôm Nay", key="live_back_to_today", width="stretch"):
+            st.session_state["pending_workspace"] = "ws_today"
+            st.rerun()
+        lv_t.markdown(
+            '<div style="font-size:16px;font-weight:900;color:#F8FAFC;line-height:1.2;">📡 Trực Tiếp & Tiện Ích</div>',
+            unsafe_allow_html=True,
+        )
     sub_live, sub_multi, sub_cmp, sub_sys = st.tabs(
         [
             "📡 Giả Lập Trực Tiếp",
@@ -2804,7 +2812,15 @@ def _compute_standings_from_catalog_matches(matches_list: list, mode: str = "gro
 
 
 def render_tournament_hub_workspace(catalog: dict, wc2018_events_full, wc2018_shots_df: pd.DataFrame, player_display_fn):
-    st.markdown("## 🏆 Bảng Xếp Hạng & Lịch Đấu")
+    with st.container(key="sticky_top_nav_hub"):
+        hb_b, hb_t = st.columns([1.35, 3.65], gap="small", vertical_alignment="center")
+        if hb_b.button("← Quay lại Lịch Đấu Hôm Nay", key="hub_back_to_today", width="stretch"):
+            st.session_state["pending_workspace"] = "ws_today"
+            st.rerun()
+        hb_t.markdown(
+            '<div style="font-size:16px;font-weight:900;color:#F8FAFC;line-height:1.2;">🏆 Bảng Xếp Hạng & Lịch Đấu</div>',
+            unsafe_allow_html=True,
+        )
 
     def _get_wc2018_leaderboards():
         ev_full = wc2018_events_full() if callable(wc2018_events_full) else wc2018_events_full
