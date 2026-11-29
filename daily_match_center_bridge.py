@@ -4,11 +4,14 @@ full 6-tab NCKH TUD65 Match Center (`ws_match`): Lineups/Ratings, Stats, Shot Ma
 Player Heat/Pass Map, Passing Network, and AI/Live Timeline.
 """
 
+from collections import OrderedDict
 from datetime import datetime, timezone
 import hashlib
 import math
 import os
 import random
+import threading
+import time as _time
 
 import pandas as pd
 import streamlit as st
@@ -646,11 +649,54 @@ def _parse_stat_int(h_str: str, fallback: int = 0) -> int:
         return fallback
 
 
+_MC_BUNDLE_LOCK = threading.Lock()
+_MC_BUNDLE_CACHE: "OrderedDict[tuple, tuple[float, tuple]]" = OrderedDict()
+_MC_BUNDLE_MAX_ENTRIES = 24
+
+
 def build_full_match_center_bundle(fixture: dict, sample_dir: str, force_refresh: bool = False):
     """
     Build the complete (events_df, stats_dict, custom_lineups, match_squads, current_match, meta_override)
     tuple expected by app.py Tabs 1–6 for any match from Daily Real-Time Hub (live, upcoming, or finished).
+    Memoized per match/state so switching across the 6 Match Center tabs costs <0.1ms.
     """
+    ht = str(fixture.get("home_team") or "Home")
+    at = str(fixture.get("away_team") or "Away")
+    state = str(fixture.get("state") or "pre").lower()
+    eid = str(fixture.get("espn_event_id") or "")
+    slug = str(fixture.get("espn_slug") or "")
+    uid = str(fixture.get("upcoming_match_id") or "")
+    vn_d = str(fixture.get("vn_date") or "")[:10]
+    vn_t = str(fixture.get("vn_time") or "")
+    cache_key = (
+        eid or uid or f"{ht}|{at}|{vn_d}",
+        state,
+        str(fixture.get("home_score")),
+        str(fixture.get("away_score")),
+        str(fixture.get("status_detail") or ""),
+        sample_dir,
+    )
+    ttl_sec = 60.0 if state == "in" else 1800.0
+    now_m = _time.monotonic()
+    if not force_refresh:
+        with _MC_BUNDLE_LOCK:
+            hit = _MC_BUNDLE_CACHE.get(cache_key)
+            if hit is not None and (now_m - hit[0]) <= ttl_sec:
+                _MC_BUNDLE_CACHE.move_to_end(cache_key)
+                ev_c, st_c, lu_c, sq_c, cm_c, mo_c = hit[1]
+                return ev_c, st_c, lu_c, sq_c, dict(cm_c), dict(mo_c)
+
+    res = _build_full_match_center_bundle_uncached(fixture, sample_dir, force_refresh=force_refresh)
+    with _MC_BUNDLE_LOCK:
+        _MC_BUNDLE_CACHE[cache_key] = (_time.monotonic(), res)
+        _MC_BUNDLE_CACHE.move_to_end(cache_key)
+        while len(_MC_BUNDLE_CACHE) > _MC_BUNDLE_MAX_ENTRIES:
+            _MC_BUNDLE_CACHE.popitem(last=False)
+    ev_r, st_r, lu_r, sq_r, cm_r, mo_r = res
+    return ev_r, st_r, lu_r, sq_r, dict(cm_r), dict(mo_r)
+
+
+def _build_full_match_center_bundle_uncached(fixture: dict, sample_dir: str, force_refresh: bool = False):
     from daily_realtime_hub import get_espn_match_summary
 
     ht = str(fixture.get("home_team") or "Home")
