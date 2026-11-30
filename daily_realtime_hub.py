@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 import html
 import json
 import os
+import re
 import threading
 import time
 import urllib.request
@@ -1270,30 +1271,43 @@ def _render_realtime_clock_banner(live_cnt: int = 0, today_pre_cnt: int = 0, tod
   }}
   tick();
   window.__nckhClockTimer = setInterval(tick, 1000);
-  if (!window.__nckhCardClickBound) {{
-    window.__nckhCardClickBound = true;
-    function activateMatchCard(card) {{
-      if (!card) return;
+  window.__nckhActivateMatchCard = function(card) {{
+    if (!card) return;
+    var openKey = card.getAttribute('data-open-key');
+    var btn = null;
+    if (openKey) {{
+      var host = document.querySelector('.' + (window.CSS && window.CSS.escape ? window.CSS.escape(openKey) : openKey));
+      if (host) btn = host.querySelector('button');
+    }}
+    if (!btn) {{
       var row = card.closest('[data-testid="stHorizontalBlock"]');
-      if (!row) return;
-      var btn = row.querySelector('button[data-testid="stBaseButton-primary"], button[kind="primary"], button[data-testid^="baseButton-primary"]')
-                || row.querySelector('button');
-      if (btn) {{
-        card.classList.add('dm-pressing');
-        setTimeout(function() {{ card.classList.remove('dm-pressing'); }}, 220);
-        btn.click();
+      if (row) {{
+        btn = row.querySelector('button[data-testid="stBaseButton-primary"], button[kind="primary"], button[data-testid^="baseButton-primary"]');
       }}
     }}
+    if (btn) {{
+      card.classList.add('dm-pressing');
+      setTimeout(function() {{ card.classList.remove('dm-pressing'); }}, 220);
+      btn.click();
+    }}
+  }};
+  if (!window.__nckhCardClickBoundV2) {{
+    window.__nckhCardClickBoundV2 = true;
     document.addEventListener('click', function(e) {{
       var card = e.target && e.target.closest ? e.target.closest('.dm-card.dm-clickable') : null;
-      if (card) activateMatchCard(card);
-    }});
+      if (card) {{
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        window.__nckhActivateMatchCard(card);
+      }}
+    }}, true);
     document.addEventListener('keydown', function(e) {{
       if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.classList && e.target.classList.contains('dm-clickable')) {{
         e.preventDefault();
-        activateMatchCard(e.target);
+        e.stopImmediatePropagation();
+        window.__nckhActivateMatchCard(e.target);
       }}
-    }});
+    }}, true);
   }}
 }})();
 </script>
@@ -1801,8 +1815,14 @@ def _render_inline_live_viewer(live_now: list[dict], viewer_cfg: dict):
             auto_on = c_auto.toggle("⏱️ Tự động 30s", value=True, key="daily_live_auto_30s")
         else:
             c_auto.caption("✅ Đã kết thúc — xem lại")
-        if c_full.button("🏟️ Xem đầy đủ 6 tab", key="lv_expand_full_mc", type="primary", width="stretch"):
-            _open_full_match_center(fb_match)
+        c_full.button(
+            "🏟️ Xem đầy đủ 6 tab",
+            key="lv_expand_full_mc",
+            type="primary",
+            width="stretch",
+            on_click=_open_full_match_center_cb,
+            args=(fb_match,),
+        )
         if c_ref.button("🔄 Làm mới", key="lv_manual_refresh", width="stretch"):
             st.session_state["daily_live_viewer_force"] = True
         c_ai.button(
@@ -1850,7 +1870,13 @@ def _jump_to_prematch(m: dict):
     st.session_state["pending_workspace"] = "ws_prematch"
 
 
-def _render_match_row_card(m: dict, now_ts: float, btn_key: str, show_date_badge: bool = False):
+def _render_match_row_card(
+    m: dict,
+    now_ts: float,
+    btn_key: str,
+    show_date_badge: bool = False,
+    hidden_triggers: list[tuple[str, str, dict]] | None = None,
+):
     ht = str(m.get("home_team") or "")
     at = str(m.get("away_team") or "")
     state = m.get("state", "pre")
@@ -1906,8 +1932,9 @@ def _render_match_row_card(m: dict, now_ts: float, btn_key: str, show_date_badge
     cur_viewer = st.session_state.get("daily_live_viewer_event") or {}
     is_viewing = bool(eid and str(cur_viewer.get("event_id") or "") == eid)
 
+    open_key_cls = "st-key-" + re.sub(r"[^a-zA-Z0-9_-]", "-", str(btn_key).strip())
     card_html = compact_html(f"""
-    <div class="dm-card dm-clickable" role="button" tabindex="0" title="Bấm trực tiếp vào trận đấu để xem chi tiết đầy đủ 6 tab thông số" style="border:{card_border};">
+    <div class="dm-card dm-clickable" data-open-key="{html.escape(open_key_cls, quote=True)}" role="button" tabindex="0" title="Bấm trực tiếp vào trận đấu để xem chi tiết đầy đủ 6 tab thông số" style="border:{card_border};">
         <div class="dm-time">
             <span class="dm-time-pill" style="{pill_style}">{time_top}</span>
             <span class="dm-time-sub">{html.escape(time_sub)}</span>
@@ -1928,17 +1955,13 @@ def _render_match_row_card(m: dict, now_ts: float, btn_key: str, show_date_badge
     </div>
     """)
 
+    open_lbl = "🔴 Xem trận Live" if (state == "in" and has_espn) else "🏟️ Xem trận"
+    if hidden_triggers is not None:
+        hidden_triggers.append((btn_key, open_lbl, m))
+
     if state == "in" and has_espn:
-        col_card, b_full, b_quick = st.columns([3.95, 1.05, 0.90], gap="small", vertical_alignment="center")
+        col_card, b_quick = st.columns([5.05, 0.90], gap="small", vertical_alignment="center")
         col_card.markdown(card_html, unsafe_allow_html=True)
-        b_full.button(
-            "🔴 Xem trận Live",
-            key=btn_key,
-            type="primary",
-            width="stretch",
-            on_click=_open_full_match_center_cb,
-            args=(m,),
-        )
         b_quick.button(
             "🔴 Đang xem" if is_viewing else "⚡ Xem nhanh",
             key=f"{btn_key}_qk",
@@ -1948,16 +1971,8 @@ def _render_match_row_card(m: dict, now_ts: float, btn_key: str, show_date_badge
             args=(m,),
         )
     elif state == "pre":
-        col_card, b_full, b_ai = st.columns([3.95, 1.19, 0.76], gap="small", vertical_alignment="center")
+        col_card, b_ai = st.columns([5.20, 0.75], gap="small", vertical_alignment="center")
         col_card.markdown(card_html, unsafe_allow_html=True)
-        b_full.button(
-            "🏟️ Xem trận",
-            key=btn_key,
-            type="primary",
-            width="stretch",
-            on_click=_open_full_match_center_cb,
-            args=(m,),
-        )
         b_ai.button(
             "🔮 AI",
             key=f"{btn_key}_ai",
@@ -1967,16 +1982,7 @@ def _render_match_row_card(m: dict, now_ts: float, btn_key: str, show_date_badge
             args=(m,),
         )
     else:
-        col_card, b_full = st.columns([3.95, 1.95], gap="small", vertical_alignment="center")
-        col_card.markdown(card_html, unsafe_allow_html=True)
-        b_full.button(
-            "🏟️ Xem trận",
-            key=btn_key,
-            type="primary",
-            width="stretch",
-            on_click=_open_full_match_center_cb,
-            args=(m,),
-        )
+        st.markdown(card_html, unsafe_allow_html=True)
 
 
 @st.fragment
@@ -2236,6 +2242,7 @@ def _render_daily_schedule_fragment_impl(fixtures: list[dict], updated_vn: str, 
     day_matches = []
     show_next = []
     used_btn_keys: set[str] = set()
+    hidden_open_triggers: list[tuple[str, str, dict]] = []
 
     def _stable_btn_key(prefix: str, m_item: dict) -> str:
         uid = str(
@@ -2245,7 +2252,7 @@ def _render_daily_schedule_fragment_impl(fixtures: list[dict], updated_vn: str, 
             or m_item.get("match_id")
             or f"{m_item.get('home_team', '')}_{m_item.get('away_team', '')}"
         ).strip()
-        base_k = f"{prefix}_{uid}"
+        base_k = re.sub(r"[^a-zA-Z0-9_-]", "-", f"{prefix}_{uid}".strip()) or "dm_match"
         if base_k not in used_btn_keys:
             used_btn_keys.add(base_k)
             return base_k
@@ -2258,23 +2265,25 @@ def _render_daily_schedule_fragment_impl(fixtures: list[dict], updated_vn: str, 
 
     if cur_flt == "in":
         st.markdown(
-            f'<div class="section-hdr" style="margin-top:8px;"><span class="section-hdr-title" style="color:#FCA5A5;">🔴 Đang đá ({len(live_now)})</span></div>',
+            f'<div class="section-hdr" style="margin-top:8px;"><span class="section-hdr-title" style="color:#FCA5A5;">🔴 Đang đá ({len(live_now)})</span>'
+            f'<span class="section-hdr-sub">Nhấn vào trận để xem chi tiết</span></div>',
             unsafe_allow_html=True,
         )
         if not live_now:
             st.info("Hiện không có trận nào đang đá.")
         else:
             for lm in live_now:
-                _render_match_row_card(lm, now_ts, btn_key=_stable_btn_key(f"live_pin_{lm.get('home_team')}", lm), show_date_badge=True)
+                _render_match_row_card(lm, now_ts, btn_key=_stable_btn_key(f"live_pin_{lm.get('home_team')}", lm), show_date_badge=True, hidden_triggers=hidden_open_triggers)
     else:
         if cur_flt == "all" and live_now:
             if sel_date == today_str:
                 st.markdown(
-                    f'<div class="section-hdr" style="margin-top:8px;"><span class="section-hdr-title" style="color:#FCA5A5;">🔴 Đang đá ({len(live_now)})</span></div>',
+                    f'<div class="section-hdr" style="margin-top:8px;"><span class="section-hdr-title" style="color:#FCA5A5;">🔴 Đang đá ({len(live_now)})</span>'
+                    f'<span class="section-hdr-sub">Nhấn vào trận để xem chi tiết</span></div>',
                     unsafe_allow_html=True,
                 )
                 for lm in live_now:
-                    _render_match_row_card(lm, now_ts, btn_key=_stable_btn_key(f"live_pin_{lm.get('home_team')}", lm), show_date_badge=False)
+                    _render_match_row_card(lm, now_ts, btn_key=_stable_btn_key(f"live_pin_{lm.get('home_team')}", lm), show_date_badge=False, hidden_triggers=hidden_open_triggers)
             else:
                 live_snip = ", ".join(
                     f"{x.get('home_team', '')} {x.get('home_score')}-{x.get('away_score')} {x.get('away_team', '')}"
@@ -2309,7 +2318,7 @@ def _render_daily_schedule_fragment_impl(fixtures: list[dict], updated_vn: str, 
 
         st.markdown(
             f'<div class="section-hdr" style="margin-top:10px;"><span class="section-hdr-title">{sec_title}</span>'
-            f'<span class="section-hdr-sub">Giờ GMT+7</span></div>',
+            f'<span class="section-hdr-sub">Nhấn vào trận để xem chi tiết · Giờ GMT+7</span></div>',
             unsafe_allow_html=True,
         )
 
@@ -2354,7 +2363,7 @@ def _render_daily_schedule_fragment_impl(fixtures: list[dict], updated_vn: str, 
                     unsafe_allow_html=True,
                 )
                 for m in items_to_show:
-                    _render_match_row_card(m, now_ts, btn_key=_stable_btn_key(f"day_{sel_date}_{lg_code}", m), show_date_badge=False)
+                    _render_match_row_card(m, now_ts, btn_key=_stable_btn_key(f"day_{sel_date}_{lg_code}", m), show_date_badge=False, hidden_triggers=hidden_open_triggers)
                     rendered_cnt += 1
 
             if paginate_day and rendered_cnt < len(day_matches):
@@ -2386,7 +2395,18 @@ def _render_daily_schedule_fragment_impl(fixtures: list[dict], updated_vn: str, 
                         unsafe_allow_html=True,
                     )
                     for nm in show_next:
-                        _render_match_row_card(nm, now_ts, btn_key=_stable_btn_key("next_up", nm), show_date_badge=True)
+                        _render_match_row_card(nm, now_ts, btn_key=_stable_btn_key("next_up", nm), show_date_badge=True, hidden_triggers=hidden_open_triggers)
+
+    # Hidden off-flow click triggers so tapping ANY match card directly opens the full 6-tab Match Center
+    if hidden_open_triggers:
+        with st.container(key="dm_hidden_open_triggers"):
+            for t_key, t_lbl, t_match in hidden_open_triggers:
+                st.button(
+                    t_lbl,
+                    key=t_key,
+                    on_click=_open_full_match_center_cb,
+                    args=(t_match,),
+                )
 
     # Save deduplicated playlist for 1-click switching across matches inside ws_match
     day_playlist = []

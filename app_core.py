@@ -667,14 +667,29 @@ _APP_GLOBAL_CSS = _minify_css("""
     /* Real-Time Daily Match Cards (Desktop + Mobile Responsive) */
     .dm-card {
         display: grid;
-        grid-template-columns: 118px minmax(0, 1fr) 232px 14px;
+        grid-template-columns: 124px minmax(0, 1fr) 216px 18px;
         align-items: center;
         gap: 12px;
         background: linear-gradient(135deg, #111827 0%, #0D1320 100%);
         border-radius: 10px;
-        padding: 6px 13px;
+        padding: 6px 15px;
         min-height: 54px;
         box-sizing: border-box;
+    }
+    [data-testid="stMarkdownContainer"]:has(> .dm-card) {
+        margin: 0 !important;
+    }
+    .st-key-dm_hidden_open_triggers {
+        position: fixed !important;
+        left: -9999px !important;
+        top: 0 !important;
+        width: 1px !important;
+        height: 1px !important;
+        overflow: hidden !important;
+        opacity: 0 !important;
+        pointer-events: none !important;
+        margin: 0 !important;
+        padding: 0 !important;
     }
     [data-testid="stHorizontalBlock"]:has(.dm-card) {
         align-items: center !important;
