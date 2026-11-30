@@ -951,9 +951,13 @@ def render_player_radar_and_fifa_subtab(player_data: dict, p_events: pd.DataFram
     curr_user = (st.session_state.get("auth_user") or {}).get("username", "demo")
     fav_p_state = is_favorite(curr_user, "player", p_name)
     btn_lbl = f"⭐ Đã lưu {disp_name} vào Yêu thích" if fav_p_state else f"☆ Lưu {disp_name} vào Cầu thủ Yêu thích"
-    if st.button(btn_lbl, key=f"fav_p_btn_{p_name}_{current_match.get('id')}", width="stretch"):
-        toggle_favorite(curr_user, "player", p_name, f"{disp_name} ({team_name})", team_name)
-        st.rerun()
+    st.button(
+        btn_lbl,
+        key=f"fav_p_btn_{p_name}_{current_match.get('id')}",
+        width="stretch",
+        on_click=toggle_favorite,
+        args=(curr_user, "player", p_name, f"{disp_name} ({team_name})", team_name),
+    )
 
     fifa_info = lookup_fifa_player(p_name, disp_name, team_name)
     radar = compute_player_radar_metrics(player_data, p_events, fifa_info)
@@ -1103,9 +1107,13 @@ def render_match_action_bar(
     with c1:
         fav_now = is_favorite(curr_user, "match", mid)
         btn_txt = tr("fav_saved", lang) if fav_now else tr("fav_add", lang)
-        if st.button(btn_txt, key=f"fav_match_btn_{mid}", width="stretch"):
-            toggle_favorite(curr_user, "match", mid, f"{match_title} ({stage_str})", selected_comp)
-            st.rerun()
+        st.button(
+            btn_txt,
+            key=f"fav_match_btn_{mid}",
+            width="stretch",
+            on_click=toggle_favorite,
+            args=(curr_user, "match", mid, f"{match_title} ({stage_str})", selected_comp),
+        )
 
     with c2:
         yt_query = urllib.parse.quote_plus(f"{ht} vs {at} {hs}-{as_} {stage_str} Official Highlights FIFA UEFA")
@@ -3484,7 +3492,19 @@ def render_compare_ai_and_architecture_workspace(
 # ==========================================================
 # 📱 10. SIDEBAR: NGÔN NGỮ, WORKSPACE, TÌM KIẾM TOÀN CỤC & TÀI KHOẢN (#27, #28, #30, #44)
 # ==========================================================
+_CATALOG_COUNTS_CACHE: tuple[int, int, int, int] | None = None
+
+
+def _select_workspace_cb(target_ws: str):
+    st.session_state["platform_workspace"] = target_ws
+
+
+def _open_explorer_cb():
+    st.session_state["pending_workspace"] = "ws_explore"
+
+
 def render_sidebar_pro_controls(catalog: dict):
+    global _CATALOG_COUNTS_CACHE
     init_platform_db()
     ensure_api_server_running(8502)
 
@@ -3506,10 +3526,15 @@ def render_sidebar_pro_controls(catalog: dict):
 
     lang_choice = st.session_state["ui_lang"]
 
-    # Executive Brand Card + 3-Metric Strip (Clean SaaS aesthetic)
-    comp_cnt = sum(1 for k in catalog if len(catalog[k]) > 0)
-    played_cnt = sum(1 for mlist in catalog.values() for m in mlist if not m.get("is_upcoming"))
-    up_cnt = sum(1 for mlist in catalog.values() for m in mlist if m.get("is_upcoming"))
+    # Executive Brand Card + 3-Metric Strip (cached by catalog identity — avoids scanning 7,100+ items per click)
+    cat_id = id(catalog)
+    if _CATALOG_COUNTS_CACHE is not None and _CATALOG_COUNTS_CACHE[0] == cat_id:
+        _, comp_cnt, played_cnt, up_cnt = _CATALOG_COUNTS_CACHE
+    else:
+        comp_cnt = sum(1 for k in catalog if len(catalog[k]) > 0)
+        played_cnt = sum(1 for mlist in catalog.values() for m in mlist if not m.get("is_upcoming"))
+        up_cnt = sum(1 for mlist in catalog.values() for m in mlist if m.get("is_upcoming"))
+        _CATALOG_COUNTS_CACHE = (cat_id, comp_cnt, played_cnt, up_cnt)
     st.sidebar.markdown(compact_html(f"""
     <div style="background:linear-gradient(145deg,#111827 0%,#0E1525 100%);border:1px solid rgba(148,163,184,0.14);border-radius:12px;padding:12px 13px;margin-bottom:12px;">
         <div style="display:flex;align-items:center;justify-content:center;margin-bottom:9px;">
@@ -3527,10 +3552,14 @@ def render_sidebar_pro_controls(catalog: dict):
     current_ws = st.session_state["platform_workspace"]
     for ws_k in ws_options:
         btn_type = "primary" if ws_k == current_ws else "secondary"
-        if st.sidebar.button(tr(ws_k, lang_choice), key=f"nav_btn_{ws_k}", type=btn_type, width="stretch"):
-            if ws_k != current_ws:
-                st.session_state["platform_workspace"] = ws_k
-                st.rerun()
+        st.sidebar.button(
+            tr(ws_k, lang_choice),
+            key=f"nav_btn_{ws_k}",
+            type=btn_type,
+            width="stretch",
+            on_click=_select_workspace_cb,
+            args=(ws_k,),
+        )
     return lang_choice, st.session_state["platform_workspace"]
 
 
@@ -3589,9 +3618,7 @@ def render_sidebar_footer_tools(catalog: dict, lang_choice: str = "vi"):
                 else:
                     st.caption("Không tìm thấy cầu thủ phù hợp.")
 
-        if st.button("🔎 Tìm kiếm nâng cao", key="btn_open_full_explorer", width="stretch"):
-            st.session_state["pending_workspace"] = "ws_explore"
-            st.rerun()
+        st.button("🔎 Tìm kiếm nâng cao", key="btn_open_full_explorer", width="stretch", on_click=_open_explorer_cb)
 
         st.markdown("<hr style='margin:8px 0;border-color:rgba(148,163,184,0.12);'>", unsafe_allow_html=True)
         st.radio(

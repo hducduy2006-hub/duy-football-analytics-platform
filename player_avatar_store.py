@@ -104,6 +104,47 @@ _CLUB_TEAM_ALIASES = {
 _NAME_PARTICLES = {"de", "del", "da", "do", "dos", "das", "van", "von", "der", "den", "ten", "ter", "di", "la", "le", "el", "al", "bin", "ben"}
 
 _LOCK = threading.RLock()
+_INTERACTIVE_LOCK = threading.Lock()
+_INTERACTIVE_ACTIVE = 0
+_LAST_INTERACTIVE_END = 0.0
+
+
+def mark_interactive_start() -> None:
+    """Signal that an interactive Streamlit user rerun is executing (pauses all background workers)."""
+    global _INTERACTIVE_ACTIVE
+    with _INTERACTIVE_LOCK:
+        _INTERACTIVE_ACTIVE += 1
+
+
+def mark_interactive_end() -> None:
+    """Signal that an interactive Streamlit user rerun has finished."""
+    global _INTERACTIVE_ACTIVE, _LAST_INTERACTIVE_END
+    with _INTERACTIVE_LOCK:
+        if _INTERACTIVE_ACTIVE > 0:
+            _INTERACTIVE_ACTIVE -= 1
+        _LAST_INTERACTIVE_END = time.monotonic()
+
+
+def is_server_busy(cooldown_s: float = 1.0) -> bool:
+    """Return True if a user request is active or finished within cooldown_s (protects 1-vCPU Azure B1)."""
+    with _INTERACTIVE_LOCK:
+        if _INTERACTIVE_ACTIVE > 0:
+            return True
+        if _LAST_INTERACTIVE_END > 0.0 and (time.monotonic() - _LAST_INTERACTIVE_END) < cooldown_s:
+            return True
+    return False
+
+
+def wait_until_server_idle(cooldown_s: float = 1.0, max_wait_s: float = 18.0) -> bool:
+    """Cooperatively yield background threads whenever a user click is executing on the server."""
+    deadline = time.monotonic() + max_wait_s
+    while is_server_busy(cooldown_s=cooldown_s):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.18)
+    return True
+
+
 _EA_FC_INDEX: dict | None = None
 _LEGACY_MAP: dict | None = None
 _LIVE_CACHE: dict | None = None
@@ -731,6 +772,11 @@ def _resolve_and_store_single(player_name: str, team_name: str = "", allow_netwo
             live_cache[ck] = {"file": out_fn, "source": "disk"}
         return existing_uri, True
 
+    # Fast path for synchronous UI render (allow_network=False):
+    # Never load the 16k-player EA FC index or run PIL WebP encoding on the interactive UI thread!
+    if not allow_network:
+        return "", False
+
     uri = None
     source_tag = ""
 
@@ -939,23 +985,81 @@ def count_cached_avatars(players_with_teams: list[tuple[str, str]]) -> int:
     return hits
 
 
-def prefetch_match_avatars_async(players_with_teams: list[tuple[str, str]], max_workers: int = 8) -> None:
-    """Fire-and-forget background warmup for bench/secondary portraits (0 ms UI block)."""
+_BG_AVATAR_LOCK = threading.Lock()
+_BG_AVATAR_QUEUE: list[tuple[str, str]] = []
+_BG_AVATAR_ENQUEUED: dict[str, float] = {}
+_BG_AVATAR_THREAD_ALIVE = False
+
+
+def _bg_avatar_worker_loop() -> None:
+    global _BG_AVATAR_THREAD_ALIVE
+    try:
+        while True:
+            wait_until_server_idle(cooldown_s=1.0, max_wait_s=20.0)
+            batch: list[tuple[str, str]] = []
+            with _BG_AVATAR_LOCK:
+                if not _BG_AVATAR_QUEUE:
+                    _BG_AVATAR_THREAD_ALIVE = False
+                    return
+                batch = _BG_AVATAR_QUEUE[:6]
+                del _BG_AVATAR_QUEUE[:6]
+            if not batch:
+                continue
+            try:
+                # Cap concurrency to 2 gentle workers so Azure B1 1-vCPU never stalls interactive clicks
+                prefetch_match_avatars(batch, max_workers=2, max_wait_s=None)
+            except Exception:
+                pass
+            time.sleep(0.15)
+    finally:
+        with _BG_AVATAR_LOCK:
+            _BG_AVATAR_THREAD_ALIVE = False
+
+
+def prefetch_match_avatars_async(players_with_teams: list[tuple[str, str]], max_workers: int = 2) -> None:
+    """Queue missing portraits into 1 cooperative idle-only daemon worker (0 ms UI block, 0 CPU contention)."""
+    global _BG_AVATAR_THREAD_ALIVE
     if not players_with_teams:
         return
-    pairs_copy = list(players_with_teams)
-
-    def _run_bg():
-        try:
-            prefetch_match_avatars(pairs_copy, max_workers=max_workers, max_wait_s=None)
-        except Exception:
-            pass
-
-    threading.Thread(
-        target=_run_bg,
-        daemon=True,
-        name="avatar-bench-bg",
-    ).start()
+    live_cache = _load_live_cache()
+    now_t = time.time()
+    now_m = time.monotonic()
+    added = 0
+    with _BG_AVATAR_LOCK:
+        for p_name, t_name in players_with_teams:
+            pn = str(p_name or "").strip()
+            tn = str(t_name or "").strip()
+            if not pn:
+                continue
+            ck = _avatar_cache_key(pn, tn)
+            # Skip already cached locally or recently enqueued
+            rec = live_cache.get(ck)
+            if isinstance(rec, dict):
+                fn = rec.get("file")
+                if fn and (os.path.basename(fn) in _STATIC_MIRRORED or os.path.isfile(os.path.join(AVATARS_WEBP_DIR, os.path.basename(fn)))):
+                    continue
+                if rec.get("miss_ts") and (now_t - float(rec["miss_ts"])) < NEGATIVE_RETRY_TTL:
+                    continue
+            prev_enq = _BG_AVATAR_ENQUEUED.get(ck)
+            if prev_enq is not None and (now_m - prev_enq) < 600.0:
+                continue
+            _BG_AVATAR_ENQUEUED[ck] = now_m
+            _BG_AVATAR_QUEUE.append((pn, tn))
+            added += 1
+        # Keep queue bounded so memory & work stay tight
+        if len(_BG_AVATAR_QUEUE) > 80:
+            _BG_AVATAR_QUEUE[:] = _BG_AVATAR_QUEUE[-80:]
+        if len(_BG_AVATAR_ENQUEUED) > 1024:
+            cutoff = now_m - 1200.0
+            for old_k in [k for k, ts in _BG_AVATAR_ENQUEUED.items() if ts < cutoff]:
+                _BG_AVATAR_ENQUEUED.pop(old_k, None)
+        if _BG_AVATAR_QUEUE and not _BG_AVATAR_THREAD_ALIVE:
+            _BG_AVATAR_THREAD_ALIVE = True
+            threading.Thread(
+                target=_bg_avatar_worker_loop,
+                daemon=True,
+                name="avatar-idle-bg",
+            ).start()
 
 
 def _is_static_serving_enabled() -> bool:

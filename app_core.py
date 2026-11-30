@@ -61,6 +61,8 @@ from player_avatar_store import (
     count_cached_avatars,
     get_player_avatar_url,
     make_broadcast_bust_svg,
+    mark_interactive_end,
+    mark_interactive_start,
     prefetch_match_avatars,
     prefetch_match_avatars_async,
 )
@@ -4324,7 +4326,16 @@ def _compute_match_lineups_cached(
         hit = _LINEUPS_LRU.get(lkey)
         if hit is not None and (now_m - hit[0]) <= _LINEUPS_LRU_TTL:
             _LINEUPS_LRU.move_to_end(lkey)
-            return hit[1]
+            cached_tuple = hit[1]
+            # Auto-upgrade any temporary SVG silhouettes once idle background downloads finish (<0.05ms)
+            for _pl_grp in (cached_tuple[2], cached_tuple[3], cached_tuple[6], cached_tuple[7]):
+                for _pe in _pl_grp:
+                    _cur_ph = _pe.get('photo') or ''
+                    if _cur_ph.startswith('data:image/svg+xml'):
+                        _new_ph = get_player_avatar(_pe['name'], _pe.get('is_home', True), _pe.get('team_name', ''))
+                        if _new_ph and not _new_ph.startswith('data:image/svg+xml'):
+                            _pe['photo'] = _new_ph
+            return cached_tuple
 
     h_players = _resolve_ordered_players(home_team, _home_events, _custom_lineups)
     a_players = _resolve_ordered_players(away_team, _away_events, _custom_lineups)
@@ -4334,12 +4345,12 @@ def _compute_match_lineups_cached(
         n_ready = count_cached_avatars(starter_pairs)
         if n_ready >= min(16, len(starter_pairs)):
             if n_ready < len(starter_pairs):
-                prefetch_match_avatars_async(starter_pairs, max_workers=8)
+                prefetch_match_avatars_async(starter_pairs, max_workers=2)
         else:
-            prefetch_match_avatars(starter_pairs, max_workers=12, max_wait_s=0.22)
+            prefetch_match_avatars(starter_pairs, max_workers=8, max_wait_s=0.22)
     _extra_sub_pairs = [(str(p), home_team) for p in h_players[11:]] + [(str(p), away_team) for p in a_players[11:]]
     if _extra_sub_pairs:
-        prefetch_match_avatars_async(_extra_sub_pairs, max_workers=6)
+        prefetch_match_avatars_async(_extra_sub_pairs, max_workers=2)
 
     h_tactics = (_custom_lineups or {}).get(home_team)
     a_tactics = (_custom_lineups or {}).get(away_team)
@@ -4427,6 +4438,14 @@ _PITCH_BASE_SHAPES = [
 
 
 def run_app():
+    mark_interactive_start()
+    try:
+        _run_app_impl()
+    finally:
+        mark_interactive_end()
+
+
+def _run_app_impl():
     st.markdown(_APP_GLOBAL_CSS, unsafe_allow_html=True)
     catalog = build_sofascore_catalog()
 
@@ -5139,13 +5158,31 @@ def run_app():
             st.session_state["return_to_ws_today"] = True
             st.session_state["pending_workspace"] = "ws_match"
 
+        def _on_mc_back_to_today():
+            st.session_state.pop("daily_match_center_fixture", None)
+            st.session_state.pop("return_to_ws_today", None)
+            st.session_state["pending_workspace"] = "ws_today"
+
+        def _on_mc_refresh_live():
+            st.session_state["daily_mc_force_refresh"] = True
+
+        def _on_mc_jump_prematch(up_mid: str, ht_n: str, at_n: str):
+            if up_mid:
+                st.session_state["jump_upcoming_match_id"] = up_mid
+            else:
+                st.session_state["jump_custom_home"] = ht_n
+                st.session_state["jump_custom_away"] = at_n
+                st.session_state["prematch_tabs_sel"] = "⚡ Ghép 2 Đội"
+            st.session_state["pending_workspace"] = "ws_prematch"
+
         with st.container(key="sticky_top_nav_match"):
             _back_cols = st.columns([1.35, 1.95, 1.0, 1.25], gap="small", vertical_alignment="center")
-            if _back_cols[0].button("← Quay lại Lịch Đấu Hôm Nay", key="mc_back_to_today", width="stretch"):
-                st.session_state.pop("daily_match_center_fixture", None)
-                st.session_state.pop("return_to_ws_today", None)
-                st.session_state["pending_workspace"] = "ws_today"
-                st.rerun()
+            _back_cols[0].button(
+                "← Quay lại Lịch Đấu Hôm Nay",
+                key="mc_back_to_today",
+                width="stretch",
+                on_click=_on_mc_back_to_today,
+            )
 
             if len(_opt_keys) > 1:
                 if _cur_opt_key in _opt_keys and st.session_state.get("mc_quick_day_switch") != _cur_opt_key:
@@ -5175,19 +5212,25 @@ def run_app():
                 )
 
             if current_match.get("live_state") == "in":
-                if _back_cols[2].button("🔄 Cập nhật Live", key="mc_refresh_live", type="primary", width="stretch"):
-                    st.session_state["daily_mc_force_refresh"] = True
-                    st.rerun()
+                _back_cols[2].button(
+                    "🔄 Cập nhật Live",
+                    key="mc_refresh_live",
+                    type="primary",
+                    width="stretch",
+                    on_click=_on_mc_refresh_live,
+                )
             if _daily_mc_loaded and (_meta_ov.get("upcoming_match_id") or current_match.get("live_state") in ("in", "pre")):
-                if _back_cols[3].button("🔮 Trung Tâm AI", key="mc_jump_prematch", width="stretch"):
-                    if _meta_ov.get("upcoming_match_id"):
-                        st.session_state["jump_upcoming_match_id"] = str(_meta_ov["upcoming_match_id"])
-                    else:
-                        st.session_state["jump_custom_home"] = current_match["home_team"]
-                        st.session_state["jump_custom_away"] = current_match["away_team"]
-                        st.session_state["prematch_tabs_sel"] = "⚡ Ghép 2 Đội"
-                    st.session_state["pending_workspace"] = "ws_prematch"
-                    st.rerun()
+                _back_cols[3].button(
+                    "🔮 Trung Tâm AI",
+                    key="mc_jump_prematch",
+                    width="stretch",
+                    on_click=_on_mc_jump_prematch,
+                    args=(
+                        str(_meta_ov.get("upcoming_match_id") or ""),
+                        str(current_match.get("home_team") or ""),
+                        str(current_match.get("away_team") or ""),
+                    ),
+                )
 
         if current_match.get("live_state") == "in" and current_match.get("fetched_vn"):
             st.caption(f"🔴 Đồng bộ trực tiếp ESPN · {current_match['fetched_vn']}")
@@ -5277,21 +5320,8 @@ def run_app():
     )
 
     # ==========================================================
-    # 📊 CÁC TABS PHÂN TÍCH SOFASCORE CHUYÊN SÂU
+    # 📊 CÁC TABS PHÂN TÍCH SOFASCORE CHUYÊN SÂU (FRAGMENT TỨC THÌ)
     # ==========================================================
-
-    tab_lineup, tab_stats, tab_shotmap, tab_player, tab_network, tab_ai_news = st.tabs(
-        [
-            tr("tab_lineup", ui_lang),
-            tr("tab_stats", ui_lang),
-            tr("tab_shotmap", ui_lang),
-            tr("tab_player", ui_lang),
-            tr("tab_network", ui_lang),
-            tr("tab_ai_news", ui_lang),
-        ],
-        key=f"match_center_tabs_{ui_lang}",
-        on_change="rerun",
-    )
 
     # ----------------------------------------------------------
     # TAB 1: ĐỘI HÌNH RA SÂN & SƠ ĐỒ CHIẾN THUẬT (FRAGMENT TỨC THÌ)
@@ -5498,8 +5528,12 @@ def run_app():
 
             @st.fragment
             def _render_player_panel_isolated():
-                p_events_sel = match_events[match_events['player_name'] == p_to_render['name']] if 'player_name' in match_events.columns else pd.DataFrame()
-                render_sofascore_player_panel(p_to_render, p_events_sel, current_match, max_rating=max_rating, match_events=match_events)
+                mark_interactive_start()
+                try:
+                    p_events_sel = match_events[match_events['player_name'] == p_to_render['name']] if 'player_name' in match_events.columns else pd.DataFrame()
+                    render_sofascore_player_panel(p_to_render, p_events_sel, current_match, max_rating=max_rating, match_events=match_events)
+                finally:
+                    mark_interactive_end()
 
             _render_player_panel_isolated()
 
@@ -5722,7 +5756,7 @@ def run_app():
             (it["name"], current_match["away_team"]) for it in (away_bench + away_outgoing + away_injuries) if it.get("name")
         ]
         if _bench_warm_pairs:
-            prefetch_match_avatars_async(_bench_warm_pairs, max_workers=8)
+            prefetch_match_avatars_async(_bench_warm_pairs, max_workers=2)
         col_home_status, col_away_status = st.columns(2, gap="medium")
 
         for status_col, team_name, is_home, substitutes, outgoing_players, injuries in [
@@ -6400,33 +6434,55 @@ def run_app():
         render_match_ai_timeline_news_tab(match_events, current_match, all_selectable_players)
 
 
-    # Chỉ render đúng Tab đang mở -> giảm 6x CPU & băng thông cho server nhiều người dùng!
-    with tab_lineup:
-        if tab_lineup.open:
-            _render_pitch_and_detail_fragment()
-            _render_subs_and_bench_section()
+    # Fragment bao toàn bộ 6 Tab Match Center -> chuyển Tab bỏ qua hoàn toàn 5,280 dòng Sidebar + Header + Bundle!
+    @st.fragment
+    def _render_match_center_tabs_fragment():
+        mark_interactive_start()
+        try:
+            tab_lineup, tab_stats, tab_shotmap, tab_player, tab_network, tab_ai_news = st.tabs(
+                [
+                    tr("tab_lineup", ui_lang),
+                    tr("tab_stats", ui_lang),
+                    tr("tab_shotmap", ui_lang),
+                    tr("tab_player", ui_lang),
+                    tr("tab_network", ui_lang),
+                    tr("tab_ai_news", ui_lang),
+                ],
+                key=f"match_center_tabs_{ui_lang}",
+                on_change="rerun",
+            )
 
-    with tab_stats:
-        if tab_stats.open:
-            _render_tab_stats()
+            # Chỉ render đúng Tab đang mở -> giảm 6x CPU & băng thông cho server nhiều người dùng!
+            with tab_lineup:
+                if tab_lineup.open:
+                    _render_pitch_and_detail_fragment()
+                    _render_subs_and_bench_section()
 
-    with tab_shotmap:
-        if tab_shotmap.open:
-            _render_tab_shotmap()
+            with tab_stats:
+                if tab_stats.open:
+                    _render_tab_stats()
 
-    with tab_player:
-        if tab_player.open:
-            _render_tab_player()
+            with tab_shotmap:
+                if tab_shotmap.open:
+                    _render_tab_shotmap()
 
-    with tab_network:
-        if tab_network.open:
-            _render_tab_network()
+            with tab_player:
+                if tab_player.open:
+                    _render_tab_player()
 
-    with tab_ai_news:
-        if tab_ai_news.open:
-            _render_tab_ai_news()
+            with tab_network:
+                if tab_network.open:
+                    _render_tab_network()
 
-    # Gently pre-warm next 2 matches in the day's playlist so switching via sticky top dropdown is instant!
+            with tab_ai_news:
+                if tab_ai_news.open:
+                    _render_tab_ai_news()
+        finally:
+            mark_interactive_end()
+
+    _render_match_center_tabs_fragment()
+
+    # Gently pre-warm next 2 matches in the day's playlist (idle-only) so sticky top dropdown switching is instant!
     if active_workspace == "ws_match":
         _pl_next = st.session_state.get("daily_day_playlist") or []
         if _pl_next:
@@ -6435,7 +6491,7 @@ def run_app():
             _cands = [
                 pm for pm in _pl_next
                 if isinstance(pm, dict) and not (str(pm.get("home_team") or "") == _cur_ht and str(pm.get("away_team") or "") == _cur_at)
-            ][:3]
+            ][:2]
             if _cands:
-                prewarm_match_center_async(_cands, SAMPLE_DIR, max_items=3)
+                prewarm_match_center_async(_cands, SAMPLE_DIR, max_items=2)
 

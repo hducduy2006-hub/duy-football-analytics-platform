@@ -1279,9 +1279,17 @@ def _fixture_prewarm_key(fx: dict) -> str:
 def _prewarm_worker_loop() -> None:
     global _PREWARM_THREAD_ALIVE, _PREWARM_INDEXES_DONE
     try:
-        # Let the active interactive Streamlit rerun finish completely before background work starts
-        _time.sleep(0.45)
+        from player_avatar_store import wait_until_server_idle as _wait_idle
+    except Exception:
+        def _wait_idle(cooldown_s: float = 1.2, max_wait_s: float = 18.0) -> bool:
+            _time.sleep(0.5)
+            return True
+
+    try:
+        # Always yield until the active user click finishes + quiet cooldown passes (0% CPU steal on Azure B1!)
+        _time.sleep(0.6)
         while True:
+            _wait_idle(cooldown_s=1.35, max_wait_s=20.0)
             job = None
             with _PREWARM_LOCK:
                 if not _PREWARM_QUEUE:
@@ -1292,21 +1300,26 @@ def _prewarm_worker_loop() -> None:
             try:
                 if not _PREWARM_INDEXES_DONE:
                     _PREWARM_INDEXES_DONE = True
+                    _wait_idle(cooldown_s=1.2)
                     _load_latest_club_xi_index(sample_dir)
+                    _wait_idle(cooldown_s=1.2)
                     _load_player_position_index(sample_dir)
+                    _wait_idle(cooldown_s=1.2)
                     try:
                         import player_avatar_store as _pas
                         _pas._get_ea_fc_index()
                     except Exception:
                         pass
-                    _time.sleep(0.12)
+                    _time.sleep(0.15)
 
                 if not fx:
                     continue
 
+                _wait_idle(cooldown_s=1.35)
                 res = build_full_match_center_bundle(fx, sample_dir, force_refresh=False, roster_wait_s=None)
                 ev_df, st_dict, lu_dict, sq_dict, cm_dict, mo_dict = res
-                # Warm starter portraits & mirror into static/avatars/ (gentle 2-worker cap for Azure B1 1 vCPU)
+                # Warm starter portraits gently only while server is idle (2-worker cap)
+                _wait_idle(cooldown_s=1.35)
                 try:
                     import player_avatar_store as _pas
                     ht_w, at_w = cm_dict.get("home_team", ""), cm_dict.get("away_team", "")
@@ -1317,12 +1330,13 @@ def _prewarm_worker_loop() -> None:
                             if nm:
                                 pairs_w.append((nm, tn_w))
                     if pairs_w:
-                        _pas.prefetch_match_avatars(pairs_w, max_workers=2, max_wait_s=1.2)
+                        _pas.prefetch_match_avatars(pairs_w, max_workers=2, max_wait_s=1.0)
                         for pn_w, tn_w in pairs_w:
                             _pas.get_player_avatar_url(pn_w, team_name=tn_w, allow_network=False)
                 except Exception:
                     pass
-                # Also pre-compute lineups & ratings directly into app_core's thread-safe LRU!
+                # Pre-compute lineups & ratings directly into app_core's thread-safe LRU!
+                _wait_idle(cooldown_s=1.2)
                 hook = _PREWARM_LINEUPS_HOOK
                 if callable(hook):
                     try:
@@ -1331,13 +1345,13 @@ def _prewarm_worker_loop() -> None:
                         pass
             except Exception:
                 pass
-            _time.sleep(0.15)
+            _time.sleep(0.20)
     finally:
         with _PREWARM_LOCK:
             _PREWARM_THREAD_ALIVE = False
 
 
-def prewarm_match_center_async(fixtures: list[dict], sample_dir: str, max_items: int = 8) -> None:
+def prewarm_match_center_async(fixtures: list[dict], sample_dir: str, max_items: int = 4) -> None:
     """Quietly pre-warm cold indexes + top visible matches in 1 gentle daemon thread (0ms UI block)."""
     global _PREWARM_THREAD_ALIVE
     now_m = _time.monotonic()

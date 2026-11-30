@@ -1805,16 +1805,13 @@ def _render_inline_live_viewer(live_now: list[dict], viewer_cfg: dict):
             _open_full_match_center(fb_match)
         if c_ref.button("🔄 Làm mới", key="lv_manual_refresh", width="stretch"):
             st.session_state["daily_live_viewer_force"] = True
-        uid = str(fb_match.get("upcoming_match_id") or "")
-        if c_ai.button("🔮 Soi kèo AI", key="lv_jump_ai", width="stretch"):
-            if uid:
-                st.session_state["jump_upcoming_match_id"] = uid
-            else:
-                st.session_state["jump_custom_home"] = str(fb_match.get("home_team") or "")
-                st.session_state["jump_custom_away"] = str(fb_match.get("away_team") or "")
-                st.session_state["prematch_tabs_sel"] = "⚡ Ghép 2 Đội"
-            st.session_state["pending_workspace"] = "ws_prematch"
-            st.rerun()
+        c_ai.button(
+            "🔮 Soi kèo AI",
+            key="lv_jump_ai",
+            width="stretch",
+            on_click=_jump_to_prematch,
+            args=(fb_match,),
+        )
         c_cls.button("✖ Đóng", key="lv_close_btn", width="stretch", on_click=_close_inline_live_viewer)
 
         if auto_on and is_live:
@@ -1984,6 +1981,15 @@ def _render_match_row_card(m: dict, now_ts: float, btn_key: str, show_date_badge
 
 @st.fragment
 def _render_daily_schedule_fragment(fixtures: list[dict], updated_vn: str, ui_lang: str):
+    from player_avatar_store import mark_interactive_end as _mie, mark_interactive_start as _mis
+    _mis()
+    try:
+        _render_daily_schedule_fragment_impl(fixtures, updated_vn, ui_lang)
+    finally:
+        _mie()
+
+
+def _render_daily_schedule_fragment_impl(fixtures: list[dict], updated_vn: str, ui_lang: str):
     _pw_frag = st.session_state.get("pending_workspace")
     if _pw_frag and _pw_frag != "ws_today":
         st.rerun(scope="app")
@@ -2400,12 +2406,12 @@ def _render_daily_schedule_fragment(fixtures: list[dict], updated_vn: str, ui_la
             break
     st.session_state["daily_day_playlist"] = day_playlist
 
-    # Silently pre-warm top visible matches (live first, then top of selected day) in 1 gentle background thread
-    # so clicking a match 2-3s later opens from RAM in <100ms instead of waiting on ESPN HTTP + cold indexes!
+    # Silently pre-warm top visible matches (live first, then top of selected day) in 1 idle-cooperative thread
+    # so clicking a match 2-3s later opens from RAM without ever competing with interactive clicks!
     try:
         from daily_match_center_bridge import prewarm_match_center_async
-        _pw_targets = (live_now[:6] + day_matches[:6])[:8]
-        prewarm_match_center_async(_pw_targets, os.path.join(BASE_DIR, "sample_data"), max_items=8)
+        _pw_targets = (live_now[:3] + day_matches[:4])[:4]
+        prewarm_match_center_async(_pw_targets, os.path.join(BASE_DIR, "sample_data"), max_items=4)
     except Exception:
         pass
 
