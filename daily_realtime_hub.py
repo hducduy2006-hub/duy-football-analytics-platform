@@ -2400,6 +2400,15 @@ def _render_daily_schedule_fragment(fixtures: list[dict], updated_vn: str, ui_la
             break
     st.session_state["daily_day_playlist"] = day_playlist
 
+    # Silently pre-warm top visible matches (live first, then top of selected day) in 1 gentle background thread
+    # so clicking a match 2-3s later opens from RAM in <100ms instead of waiting on ESPN HTTP + cold indexes!
+    try:
+        from daily_match_center_bridge import prewarm_match_center_async
+        _pw_targets = (live_now[:6] + day_matches[:6])[:8]
+        prewarm_match_center_async(_pw_targets, os.path.join(BASE_DIR, "sample_data"), max_items=8)
+    except Exception:
+        pass
+
 
 def render_daily_realtime_home(catalog: dict, ui_lang: str = "vi"):
     """Entry point cho Không gian mặc định: Đồng hồ thời gian thực GMT+7 + Thanh trượt tuần + Xem Live tại chỗ."""

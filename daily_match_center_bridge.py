@@ -190,17 +190,20 @@ def _load_player_position_index(sample_dir: str) -> dict:
     wc_pq = os.path.join(sample_dir, "pro_analytics", "wc2018_events.parquet")
     if os.path.isfile(wc_pq):
         try:
-            wdf = pd.read_parquet(wc_pq, columns=["player_name", "team_name", "position_name"])
-            wc_cnt: dict[str, Counter] = defaultdict(Counter)
-            for pn, pos in zip(wdf["player_name"].dropna().tolist(), wdf["position_name"].fillna("").tolist()):
-                ps = str(pos or "").strip()
-                if not ps or ps.upper() in _SUB_PLACEHOLDER_POS:
-                    continue
-                k = _pos_norm_name(pn)
-                if k:
-                    wc_cnt[k][ps] += 1
-            for k, c in wc_cnt.items():
-                sec_exact.setdefault(k, c.most_common(1)[0][0])
+            wdf = pd.read_parquet(wc_pq, columns=["player_name", "position_name"]).dropna(subset=["player_name", "position_name"])
+            if not wdf.empty:
+                # Aggregate ~200k event rows down to ~900 unique (player, position) counts before Python loop!
+                vc = wdf.groupby(["player_name", "position_name"], sort=False).size()
+                wc_cnt: dict[str, Counter] = defaultdict(Counter)
+                for (pn, pos), cnt in vc.items():
+                    ps = str(pos or "").strip()
+                    if not ps or ps.upper() in _SUB_PLACEHOLDER_POS:
+                        continue
+                    k = _pos_norm_name(pn)
+                    if k:
+                        wc_cnt[k][ps] += int(cnt)
+                for k, c in wc_cnt.items():
+                    sec_exact.setdefault(k, c.most_common(1)[0][0])
         except Exception:
             pass
 
@@ -1249,10 +1252,136 @@ def _parse_stat_int(h_str: str, fallback: int = 0) -> int:
 
 _MC_BUNDLE_LOCK = threading.Lock()
 _MC_BUNDLE_CACHE: "OrderedDict[tuple, tuple[float, tuple]]" = OrderedDict()
-_MC_BUNDLE_MAX_ENTRIES = 24
+_MC_BUNDLE_MAX_ENTRIES = 36
+
+# Gentle single-worker predictive pre-warmer (zero contention on Azure Basic B1 1 vCPU)
+_PREWARM_LOCK = threading.Lock()
+_PREWARM_QUEUE: list[tuple[dict, str]] = []
+_PREWARM_RECENT: dict[str, float] = {}
+_PREWARM_THREAD_ALIVE = False
+_PREWARM_INDEXES_DONE = False
+_PREWARM_LINEUPS_HOOK = None
 
 
-def build_full_match_center_bundle(fixture: dict, sample_dir: str, force_refresh: bool = False):
+def register_prewarm_lineups_hook(fn) -> None:
+    """Allow app_core to register its fast thread-safe lineup pre-computer for instant 0ms match opens."""
+    global _PREWARM_LINEUPS_HOOK
+    _PREWARM_LINEUPS_HOOK = fn
+
+
+def _fixture_prewarm_key(fx: dict) -> str:
+    return (
+        f"{fx.get('espn_event_id') or fx.get('upcoming_match_id') or fx.get('home_team')}|{fx.get('away_team')}|"
+        f"{fx.get('state')}|{fx.get('home_score')}|{fx.get('away_score')}|{str(fx.get('vn_date') or '')[:10]}"
+    )
+
+
+def _prewarm_worker_loop() -> None:
+    global _PREWARM_THREAD_ALIVE, _PREWARM_INDEXES_DONE
+    try:
+        # Let the active interactive Streamlit rerun finish completely before background work starts
+        _time.sleep(0.45)
+        while True:
+            job = None
+            with _PREWARM_LOCK:
+                if not _PREWARM_QUEUE:
+                    _PREWARM_THREAD_ALIVE = False
+                    return
+                job = _PREWARM_QUEUE.pop(0)
+            fx, sample_dir = job
+            try:
+                if not _PREWARM_INDEXES_DONE:
+                    _PREWARM_INDEXES_DONE = True
+                    _load_latest_club_xi_index(sample_dir)
+                    _load_player_position_index(sample_dir)
+                    try:
+                        import player_avatar_store as _pas
+                        _pas._get_ea_fc_index()
+                    except Exception:
+                        pass
+                    _time.sleep(0.12)
+
+                if not fx:
+                    continue
+
+                res = build_full_match_center_bundle(fx, sample_dir, force_refresh=False, roster_wait_s=None)
+                ev_df, st_dict, lu_dict, sq_dict, cm_dict, mo_dict = res
+                # Warm starter portraits & mirror into static/avatars/ (gentle 2-worker cap for Azure B1 1 vCPU)
+                try:
+                    import player_avatar_store as _pas
+                    ht_w, at_w = cm_dict.get("home_team", ""), cm_dict.get("away_team", "")
+                    pairs_w = []
+                    for tn_w in (ht_w, at_w):
+                        for p_item in ((lu_dict.get(tn_w) or {}).get("players") or [])[:11]:
+                            nm = p_item.get("name") if isinstance(p_item, dict) else str(p_item)
+                            if nm:
+                                pairs_w.append((nm, tn_w))
+                    if pairs_w:
+                        _pas.prefetch_match_avatars(pairs_w, max_workers=2, max_wait_s=1.2)
+                        for pn_w, tn_w in pairs_w:
+                            _pas.get_player_avatar_url(pn_w, team_name=tn_w, allow_network=False)
+                except Exception:
+                    pass
+                # Also pre-compute lineups & ratings directly into app_core's thread-safe LRU!
+                hook = _PREWARM_LINEUPS_HOOK
+                if callable(hook):
+                    try:
+                        hook(ev_df, st_dict, lu_dict, cm_dict, mo_dict)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            _time.sleep(0.15)
+    finally:
+        with _PREWARM_LOCK:
+            _PREWARM_THREAD_ALIVE = False
+
+
+def prewarm_match_center_async(fixtures: list[dict], sample_dir: str, max_items: int = 8) -> None:
+    """Quietly pre-warm cold indexes + top visible matches in 1 gentle daemon thread (0ms UI block)."""
+    global _PREWARM_THREAD_ALIVE
+    now_m = _time.monotonic()
+    added = 0
+    with _PREWARM_LOCK:
+        # Always ensure Phase 0 cold-index warmup runs once even if fixtures list is empty
+        if not _PREWARM_INDEXES_DONE and not _PREWARM_QUEUE:
+            _PREWARM_QUEUE.append((None, sample_dir))
+
+        # Keep queue short & fresh (prioritize latest visible screen)
+        if len(_PREWARM_QUEUE) > max_items:
+            _PREWARM_QUEUE[:] = _PREWARM_QUEUE[:max_items]
+
+        for fx in (fixtures or []):
+            if added >= max_items:
+                break
+            if not isinstance(fx, dict):
+                continue
+            pk = _fixture_prewarm_key(fx)
+            ttl_p = 90.0 if str(fx.get("state") or "").lower() == "in" else 900.0
+            last_t = _PREWARM_RECENT.get(pk)
+            if last_t is not None and (now_m - last_t) < ttl_p:
+                continue
+            _PREWARM_RECENT[pk] = now_m
+            _PREWARM_QUEUE.append((dict(fx), sample_dir))
+            added += 1
+
+        # Evict old dedup entries if dict grows
+        if len(_PREWARM_RECENT) > 256:
+            cutoff = now_m - 1800.0
+            for k_old in [k for k, ts in _PREWARM_RECENT.items() if ts < cutoff]:
+                _PREWARM_RECENT.pop(k_old, None)
+
+        if _PREWARM_QUEUE and not _PREWARM_THREAD_ALIVE:
+            _PREWARM_THREAD_ALIVE = True
+            threading.Thread(target=_prewarm_worker_loop, name="MatchCenterPrewarmer", daemon=True).start()
+
+
+def build_full_match_center_bundle(
+    fixture: dict,
+    sample_dir: str,
+    force_refresh: bool = False,
+    roster_wait_s: float | None = 0.25,
+):
     """
     Build the complete (events_df, stats_dict, custom_lineups, match_squads, current_match, meta_override)
     tuple expected by app.py Tabs 1–6 for any match from Daily Real-Time Hub (live, upcoming, or finished).
@@ -1284,7 +1413,9 @@ def build_full_match_center_bundle(fixture: dict, sample_dir: str, force_refresh
                 ev_c, st_c, lu_c, sq_c, cm_c, mo_c = hit[1]
                 return ev_c, st_c, lu_c, sq_c, dict(cm_c), dict(mo_c)
 
-    res = _build_full_match_center_bundle_uncached(fixture, sample_dir, force_refresh=force_refresh)
+    res = _build_full_match_center_bundle_uncached(
+        fixture, sample_dir, force_refresh=force_refresh, roster_wait_s=roster_wait_s, cache_key_hint=cache_key
+    )
     with _MC_BUNDLE_LOCK:
         _MC_BUNDLE_CACHE[cache_key] = (_time.monotonic(), res)
         _MC_BUNDLE_CACHE.move_to_end(cache_key)
@@ -1294,7 +1425,13 @@ def build_full_match_center_bundle(fixture: dict, sample_dir: str, force_refresh
     return ev_r, st_r, lu_r, sq_r, dict(cm_r), dict(mo_r)
 
 
-def _build_full_match_center_bundle_uncached(fixture: dict, sample_dir: str, force_refresh: bool = False):
+def _build_full_match_center_bundle_uncached(
+    fixture: dict,
+    sample_dir: str,
+    force_refresh: bool = False,
+    roster_wait_s: float | None = 0.25,
+    cache_key_hint: tuple | None = None,
+):
     from daily_realtime_hub import get_espn_match_summary
 
     ht = str(fixture.get("home_team") or "Home")
@@ -1361,19 +1498,64 @@ def _build_full_match_center_bundle_uncached(fixture: dict, sample_dir: str, for
             fetch_jobs.append(("h", str(h_ros.get("team_id") or "")))
         if _needs_espn_roster_pos(a_ros, at):
             fetch_jobs.append(("a", str(a_ros.get("team_id") or "")))
-        if len(fetch_jobs) == 2:
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                fh = pool.submit(fetch_espn_team_roster_positions, slug, fetch_jobs[0][1])
-                fa = pool.submit(fetch_espn_team_roster_positions, slug, fetch_jobs[1][1])
-                h_pos_map = fh.result()
-                a_pos_map = fa.result()
-        elif len(fetch_jobs) == 1:
-            side_k, tid_k = fetch_jobs[0]
-            res_m = fetch_espn_team_roster_positions(slug, tid_k)
-            if side_k == "h":
-                h_pos_map = res_m
-            else:
-                a_pos_map = res_m
+        if fetch_jobs:
+            # First check instant RAM cache; only hit HTTP for uncached team rosters
+            uncached_jobs = []
+            now_rm = _time.monotonic()
+            with _ESPN_ROSTER_POS_LOCK:
+                for side_k, tid_k in fetch_jobs:
+                    hit_r = _ESPN_ROSTER_POS_CACHE.get((slug, tid_k))
+                    if hit_r is not None and (now_rm - hit_r[0]) <= _ESPN_ROSTER_POS_TTL:
+                        if side_k == "h":
+                            h_pos_map = hit_r[1]
+                        else:
+                            a_pos_map = hit_r[1]
+                    else:
+                        uncached_jobs.append((side_k, tid_k))
+
+            if uncached_jobs:
+                if roster_wait_s is None:
+                    # Background pre-warmer mode: wait cleanly so 100% of bench positions are cached before user clicks
+                    with ThreadPoolExecutor(max_workers=len(uncached_jobs)) as pool:
+                        futs = {pool.submit(fetch_espn_team_roster_positions, slug, tid_k): side_k for side_k, tid_k in uncached_jobs}
+                        for fut, side_k in futs.items():
+                            try:
+                                res_m = fut.result()
+                                if side_k == "h":
+                                    h_pos_map = res_m
+                                else:
+                                    a_pos_map = res_m
+                            except Exception:
+                                pass
+                else:
+                    # Interactive click fast-path: wait at most roster_wait_s (e.g. 0.25s); stragglers finish in background
+                    from concurrent.futures import wait as _cf_wait
+                    pool = ThreadPoolExecutor(max_workers=len(uncached_jobs))
+                    futs = {pool.submit(fetch_espn_team_roster_positions, slug, tid_k): side_k for side_k, tid_k in uncached_jobs}
+                    done, not_done = _cf_wait(list(futs.keys()), timeout=max(0.05, float(roster_wait_s)))
+                    for fut in done:
+                        side_k = futs[fut]
+                        try:
+                            res_m = fut.result()
+                            if side_k == "h":
+                                h_pos_map = res_m
+                            else:
+                                a_pos_map = res_m
+                        except Exception:
+                            pass
+                    if not_done:
+                        def _finish_rosters_bg(_nd=not_done, _pl=pool, _ck=cache_key_hint):
+                            try:
+                                _cf_wait(list(_nd), timeout=2.0)
+                                # Evict partial bundle so next open picks up newly cached ESPN roster positions
+                                if _ck is not None:
+                                    with _MC_BUNDLE_LOCK:
+                                        _MC_BUNDLE_CACHE.pop(_ck, None)
+                            finally:
+                                _pl.shutdown(wait=False)
+                        threading.Thread(target=_finish_rosters_bg, name="ESPNRosterDrainBG", daemon=True).start()
+                    else:
+                        pool.shutdown(wait=False)
 
         h_lu, h_sq = _roster_to_lineup_and_squad(h_ros, ht, xi_use, sample_dir=sample_dir, espn_pos_map=h_pos_map)
         a_lu, a_sq = _roster_to_lineup_and_squad(a_ros, at, xi_use, sample_dir=sample_dir, espn_pos_map=a_pos_map)

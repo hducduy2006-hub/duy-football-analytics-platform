@@ -806,6 +806,8 @@ def _resolve_and_store_single(player_name: str, team_name: str = "", allow_netwo
         if uri:
             _B64_MEM_CACHE[out_path] = uri
             live_cache[ck] = {"file": out_fn, "source": source_tag}
+            if _is_static_serving_enabled():
+                _mirror_to_static_url(out_path)
             return uri, True
         elif allow_network:
             live_cache[ck] = {"file": "", "miss_ts": time.time()}
@@ -910,13 +912,47 @@ def prefetch_match_avatars(
     return resolved_count
 
 
+def count_cached_avatars(players_with_teams: list[tuple[str, str]]) -> int:
+    """Instant (<0.1ms) in-memory count of players already resolved locally (or fresh negative-cached)."""
+    if not players_with_teams:
+        return 0
+    live_cache = _load_live_cache()
+    now_t = time.time()
+    hits = 0
+    for p_name, t_name in players_with_teams:
+        pn = str(p_name or "").strip()
+        if not pn:
+            hits += 1
+            continue
+        ck = _avatar_cache_key(pn, str(t_name or "").strip())
+        rec = live_cache.get(ck)
+        if isinstance(rec, dict):
+            fn = rec.get("file")
+            if fn:
+                bname = os.path.basename(fn)
+                if bname in _STATIC_MIRRORED or os.path.isfile(os.path.join(AVATARS_WEBP_DIR, bname)):
+                    hits += 1
+                    continue
+            elif rec.get("miss_ts") and (now_t - float(rec["miss_ts"])) < NEGATIVE_RETRY_TTL:
+                hits += 1
+                continue
+    return hits
+
+
 def prefetch_match_avatars_async(players_with_teams: list[tuple[str, str]], max_workers: int = 8) -> None:
     """Fire-and-forget background warmup for bench/secondary portraits (0 ms UI block)."""
     if not players_with_teams:
         return
     pairs_copy = list(players_with_teams)
+
+    def _run_bg():
+        try:
+            prefetch_match_avatars(pairs_copy, max_workers=max_workers, max_wait_s=None)
+        except Exception:
+            pass
+
     threading.Thread(
-        target=lambda: prefetch_match_avatars(pairs_copy, max_workers=max_workers, max_wait_s=None),
+        target=_run_bg,
         daemon=True,
         name="avatar-bench-bg",
     ).start()

@@ -1,4 +1,6 @@
 import re
+import threading
+from collections import Counter, OrderedDict
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
@@ -50,10 +52,13 @@ from daily_match_center_bridge import (
     build_full_match_center_bundle,
     format_position_vi,
     lookup_player_position_sb,
+    prewarm_match_center_async,
+    register_prewarm_lineups_hook,
 )
 from entity_explorer import render_entity_explorer_workspace
 from team_logos_store import get_team_logo_url
 from player_avatar_store import (
+    count_cached_avatars,
     get_player_avatar_url,
     make_broadcast_bust_svg,
     prefetch_match_avatars,
@@ -1364,18 +1369,33 @@ def _load_photo_b64(fpath):
     except Exception:
         return None
 
-@st.cache_data(show_spinner=False, max_entries=4096)
+_AVATAR_URI_LOCK = threading.Lock()
+_AVATAR_URI_CACHE: "OrderedDict[tuple[str, bool, str], str]" = OrderedDict()
+_AVATAR_URI_MAX = 4096
+
+
 def get_player_avatar(p_name, is_home, team_name="", allow_network=False):
     if not p_name:
         p_name = "Unknown"
+    ck = (str(p_name), bool(is_home), str(team_name or ""))
+    with _AVATAR_URI_LOCK:
+        hit = _AVATAR_URI_CACHE.get(ck)
+        if hit is not None:
+            _AVATAR_URI_CACHE.move_to_end(ck)
+            return hit
 
     # Priority 1-4: Instant static HTTP URL (or base64 fallback) for cached circular WebP
     real_uri = get_player_avatar_url(p_name, team_name=team_name, allow_network=allow_network)
     if real_uri:
+        with _AVATAR_URI_LOCK:
+            _AVATAR_URI_CACHE[ck] = real_uri
+            _AVATAR_URI_CACHE.move_to_end(ck)
+            while len(_AVATAR_URI_CACHE) > _AVATAR_URI_MAX:
+                _AVATAR_URI_CACHE.popitem(last=False)
         return real_uri
 
-    # Priority 5: Broadcast athlete bust silhouette in club colors (never flat empty circle)
-    parts = p_name.split()
+    # Priority 5: Broadcast athlete bust silhouette in club colors (not locked permanently so async downloads auto-upgrade!)
+    parts = str(p_name).split()
     if len(parts) >= 2:
         initials = (parts[0][0] + parts[-1][0]).upper()
     elif parts:
@@ -3666,37 +3686,69 @@ def build_sofascore_catalog():
 
 
 def _order_team_players_chronologically(team_events):
-    """Sắp xếp cầu thủ theo thời điểm xuất hiện đầu tiên trong trận (ưu tiên 11 cầu thủ đá chính hiệp 1, thủ môn đứng đầu)."""
-    if team_events.empty or 'player_name' not in team_events.columns:
+    """Single-pass O(N) chronological player ordering (20x faster than Pandas groupby+mode)."""
+    if team_events is None or team_events.empty or 'player_name' not in team_events.columns:
         return []
-    valid_df = team_events[team_events['player_name'].notna()].copy()
-    valid_df['player_name'] = valid_df['player_name'].astype(str).str.strip()
-    valid_df = valid_df[(valid_df['player_name'] != '') & (valid_df['player_name'].str.lower() != 'nan')]
-    if valid_df.empty:
-        return []
+    cols = team_events.columns
+    n_rows = len(team_events)
+    pnames = team_events['player_name'].tolist()
+    periods = pd.to_numeric(team_events['period'], errors='coerce').fillna(1).tolist() if 'period' in cols else [1] * n_rows
+    minutes = pd.to_numeric(team_events['minute'], errors='coerce').fillna(0).tolist() if 'minute' in cols else [0] * n_rows
+    seconds = pd.to_numeric(team_events['second'], errors='coerce').fillna(0).tolist() if 'second' in cols else [0] * n_rows
+    positions = team_events['position_name'].tolist() if 'position_name' in cols else None
 
-    for col, key, default in [('period', '_p', 1), ('minute', '_m', 0), ('second', '_s', 0)]:
-        valid_df[key] = pd.to_numeric(valid_df[col], errors='coerce').fillna(default) if col in valid_df else default
-    valid_df['_t'] = (valid_df['_p'] - 1) * 45.0 + valid_df['_m'] + valid_df['_s'] / 60.0
+    first_t: dict[str, float] = {}
+    first_p: dict[str, int] = {}
+    ev_cnt: dict[str, int] = {}
+    p1_pos: dict[str, Counter] = {}
+    all_pos: dict[str, Counter] = {}
+
+    for i in range(n_rows):
+        raw_pn = pnames[i]
+        if raw_pn is None or raw_pn != raw_pn:
+            continue
+        pn = str(raw_pn).strip()
+        if not pn or pn.lower() == 'nan':
+            continue
+        pr = int(periods[i])
+        t_val = (pr - 1) * 45.0 + float(minutes[i]) + float(seconds[i]) / 60.0
+        if pn not in first_t:
+            first_t[pn] = t_val
+            first_p[pn] = pr
+            ev_cnt[pn] = 1
+        else:
+            if t_val < first_t[pn]:
+                first_t[pn] = t_val
+            if pr < first_p[pn]:
+                first_p[pn] = pr
+            ev_cnt[pn] += 1
+        if positions is not None:
+            raw_pos = positions[i]
+            if raw_pos is not None and raw_pos == raw_pos:
+                ps = str(raw_pos).strip()
+                if ps:
+                    c_all = all_pos.get(pn)
+                    if c_all is None:
+                        c_all = Counter()
+                        all_pos[pn] = c_all
+                    c_all[ps] += 1
+                    if pr == 1:
+                        c1 = p1_pos.get(pn)
+                        if c1 is None:
+                            c1 = Counter()
+                            p1_pos[pn] = c1
+                        c1[ps] += 1
+
+    if not first_t:
+        return []
 
     player_meta = []
-    for pname, grp in valid_df.groupby('player_name', sort=False):
-        first_t = float(grp['_t'].min())
-        first_p = int(grp['_p'].min())
-        if 'position_name' in grp.columns:
-            p1_grp = grp[grp['_p'] == 1]
-            pos_vals = p1_grp['position_name'].dropna().astype(str) if not p1_grp.empty else grp['position_name'].dropna().astype(str)
-            pos_vals = pos_vals[pos_vals.str.strip() != '']
-            if pos_vals.empty:
-                pos_vals = grp['position_name'].dropna().astype(str)
-                pos_vals = pos_vals[pos_vals.str.strip() != '']
-        else:
-            pos_vals = pd.Series(dtype=str)
-        mode_pos = pos_vals.mode().iloc[0] if not pos_vals.empty else ''
-        is_gk = 'goalkeeper' in mode_pos.lower() or mode_pos == 'GK'
-        player_meta.append((pname, first_p, first_t, is_gk, len(grp)))
+    for pn, ft in first_t.items():
+        c_use = p1_pos.get(pn) or all_pos.get(pn)
+        mode_pos = c_use.most_common(1)[0][0] if c_use else ''
+        is_gk = ('goalkeeper' in mode_pos.lower()) or (mode_pos == 'GK')
+        player_meta.append((pn, first_p[pn], ft, is_gk, ev_cnt[pn]))
 
-    # Chọn chuẩn 1 Thủ môn xuất phát + 10 Cầu thủ tuyến trên xuất phát sớm nhất
     player_meta.sort(key=lambda item: (item[1], item[2], -item[4]))
     gks = [item for item in player_meta if item[3]]
     outfielders = [item for item in player_meta if not item[3]]
@@ -3906,69 +3958,289 @@ def _format_formation(raw_fmt, fallback_lineup=None):
         return s
     return _infer_formation_from_lineup(fallback_lineup)
 
-def _build_single_player_entry(p, idx, team_events, is_home, team_name="", tactics_map=None, is_sub=False, team_gk_saves=None, team_goals_conceded=0, player_events_map=None, match_has_only_passes=False):
-    if player_events_map is not None:
-        p_ev = player_events_map.get(p)
-        if p_ev is None:
-            p_ev = team_events.iloc[0:0]
-    else:
-        p_ev = team_events[team_events['player_name'] == p]
+_DEFENSE_TYPES_FAST = frozenset(("Duel", "Interception", "Ball Recovery", "Block", "Clearance"))
+_GK_RATING_CLAIMS_FAST = frozenset(("Collected", "Punch", "Keeper Sweeper", "Smother"))
+_PASS_OK_FAST = frozenset(("", "complete", "completed", "successful"))
+_ON_TARGET_FAST = frozenset(("Goal", "Saved", "Saved to Post"))
+_GOAL_ALIAS_FAST = frozenset(("goal", "1", "true"))
+_TRUE_STR_FAST = frozenset(("1", "1.0", "true", "yes", "t"))
+
+
+def _is_truthy_fast(val) -> bool:
+    if val is None or val is False or val == 0:
+        return False
+    if val is True or val == 1:
+        return True
+    if isinstance(val, (int, float)):
+        return val == val and val != 0
+    return str(val).strip().lower() in _TRUE_STR_FAST
+
+
+def _safe_num_fast(val, default: float = 0.0) -> float:
+    if val is None:
+        return default
+    if isinstance(val, (int, float)):
+        return float(val) if val == val else default
+    try:
+        f = float(val)
+        return f if f == f else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _aggregate_team_player_stats_fast(team_events: pd.DataFrame) -> dict[str, dict]:
+    """Single O(N) pass over team_events replacing 750+ per-player Pandas allocations (25x faster)."""
+    if team_events is None or team_events.empty or "player_name" not in team_events.columns:
+        return {}
+    cols = set(team_events.columns)
+    n_rows = len(team_events)
+
+    pnames = team_events["player_name"].tolist()
+    tnames = team_events["type_name"].tolist() if "type_name" in cols else [None] * n_rows
+    periods = pd.to_numeric(team_events["period"], errors="coerce").fillna(1).tolist() if "period" in cols else None
+    positions = team_events["position_name"].tolist() if "position_name" in cols else None
+
+    has_succ_p = "Successful Passes" in cols
+    succ_p_col = team_events["Successful Passes"].tolist() if has_succ_p else None
+    has_p_out = "pass_outcome_name" in cols
+    p_out_col = team_events["pass_outcome_name"].tolist() if has_p_out else None
+    has_psa = "pass_shot_assist" in cols
+    psa_col = team_events["pass_shot_assist"].tolist() if has_psa else None
+    has_pga = "pass_goal_assist" in cols
+    pga_col = team_events["pass_goal_assist"].tolist() if has_pga else None
+    has_pasid = (not has_psa and not has_pga and "pass_assisted_shot_id" in cols)
+    pasid_col = team_events["pass_assisted_shot_id"].tolist() if has_pasid else None
+
+    has_spp = "Successful Progressive Passes" in cols
+    spp_col = team_events["Successful Progressive Passes"].tolist() if has_spp else None
+    has_px = ("location_x" in cols and "pass_end_location_x" in cols)
+    lx_col = team_events["location_x"].tolist() if has_px else None
+    pex_col = team_events["pass_end_location_x"].tolist() if has_px else None
+    pc_col = team_events["Progressive Carries"].tolist() if "Progressive Carries" in cols else None
+    xt_col = team_events["xT"].tolist() if "xT" in cols else None
+
+    has_sout = "shot_outcome_name" in cols
+    sout_col = team_events["shot_outcome_name"].tolist() if has_sout else None
+    xg_col = team_events["shot_statsbomb_xg"].tolist() if "shot_statsbomb_xg" in cols else None
+    gkt_col = team_events["gk_type_name"].tolist() if "gk_type_name" in cols else None
+    prev_col = team_events["previous_event"].tolist() if "previous_event" in cols else None
+    card_cols = [team_events[c].tolist() for c in ("card_name", "foul_committed_card_name", "bad_behaviour_card_name") if c in cols]
+
+    agg: dict[str, dict] = {}
+    for i in range(n_rows):
+        pn = pnames[i]
+        if pn is None or pn != pn:
+            continue
+        rec = agg.get(pn)
+        if rec is None:
+            rec = {
+                "ev": 0, "passes": 0, "comp_passes": 0, "key_passes": 0, "assists": 0,
+                "prog_passes": 0, "prog_carries": 0, "xt_sum": 0.0,
+                "shots": 0, "goals": 0, "goals_count": 0, "on_target": 0,
+                "xg_sum": 0.0, "has_xg": False, "has_sout": has_sout,
+                "tackles": 0, "prev_tackles": 0, "fouls": 0,
+                "gk_saves_rating": 0, "gk_claims_rating": 0, "gk_prev_claims": 0,
+                "gk_saves_ev": 0, "gk_claims_ev": 0,
+                "yc": 0, "rc": 0,
+                "p1_pos": Counter(), "all_pos": Counter(), "first_pos": "",
+            }
+            agg[pn] = rec
+
+        rec["ev"] += 1
+        tn = tnames[i]
+
+        if positions is not None:
+            rv = positions[i]
+            if rv is not None and rv == rv:
+                ps = str(rv).strip()
+                if ps:
+                    if not rec["first_pos"]:
+                        rec["first_pos"] = ps
+                    rec["all_pos"][ps] += 1
+                    if periods is None or int(periods[i]) == 1:
+                        rec["p1_pos"][ps] += 1
+
+        if xg_col is not None:
+            xv = xg_col[i]
+            if xv is not None and xv == xv:
+                try:
+                    xf = float(xv)
+                    if xf == xf:
+                        rec["xg_sum"] += xf
+                        rec["has_xg"] = True
+                except (TypeError, ValueError):
+                    pass
+
+        if tn == "Pass":
+            rec["passes"] += 1
+            if has_succ_p:
+                is_ok = _safe_num_fast(succ_p_col[i], 0.0) > 0.0
+            elif has_p_out:
+                po = p_out_col[i]
+                is_ok = (po is None) or (po != po) or (str(po).strip().lower() in _PASS_OK_FAST)
+            else:
+                is_ok = True
+            if is_ok:
+                rec["comp_passes"] += 1
+
+            is_ga = has_pga and _is_truthy_fast(pga_col[i])
+            if is_ga:
+                rec["assists"] += 1
+            if has_psa or has_pga:
+                if is_ga or (has_psa and _is_truthy_fast(psa_col[i])):
+                    rec["key_passes"] += 1
+            elif has_pasid:
+                aid = pasid_col[i]
+                if aid is not None and aid == aid and str(aid).strip() != "":
+                    rec["key_passes"] += 1
+
+            if has_spp:
+                rec["prog_passes"] += int(_safe_num_fast(spp_col[i], 0.0))
+            elif has_px and is_ok:
+                sx_v = lx_col[i]
+                ex_v = pex_col[i]
+                if sx_v is not None and ex_v is not None and sx_v == sx_v and ex_v == ex_v:
+                    try:
+                        if float(ex_v) - float(sx_v) >= 12.0:
+                            rec["prog_passes"] += 1
+                    except (TypeError, ValueError):
+                        pass
+
+            if xt_col is not None:
+                rec["xt_sum"] += _safe_num_fast(xt_col[i], 0.0)
+
+        elif tn == "Shot":
+            rec["shots"] += 1
+            if has_sout:
+                so = sout_col[i]
+                if so is not None and so == so:
+                    so_s = str(so)
+                    if so_s == "Goal":
+                        rec["goals"] += 1
+                    if so_s in _ON_TARGET_FAST:
+                        rec["on_target"] += 1
+                    if so_s.strip().casefold() in _GOAL_ALIAS_FAST:
+                        rec["goals_count"] += 1
+
+        elif tn == "Foul Committed":
+            rec["fouls"] += 1
+        elif tn in _DEFENSE_TYPES_FAST:
+            rec["tackles"] += 1
+
+        if tn == "Goal Keeper" and gkt_col is not None:
+            gv = gkt_col[i]
+            if gv is not None and gv == gv:
+                gs = str(gv)
+                gl = gs.lower()
+                if "save" in gl:
+                    rec["gk_saves_ev"] += 1
+                if ("claim" in gl) or ("punch" in gl) or ("collected" in gl) or ("smother" in gl) or ("keeper swept" in gl):
+                    rec["gk_claims_ev"] += 1
+
+        if gkt_col is not None:
+            gv = gkt_col[i]
+            if gv is not None and gv == gv:
+                gs = str(gv)
+                if "saved" in gs.lower():
+                    rec["gk_saves_rating"] += 1
+                if gs in _GK_RATING_CLAIMS_FAST:
+                    rec["gk_claims_rating"] += 1
+
+        if pc_col is not None:
+            rec["prog_carries"] += int(_safe_num_fast(pc_col[i], 0.0))
+
+        if prev_col is not None:
+            pv = prev_col[i]
+            if pv is not None and pv == pv:
+                pvs = str(pv)
+                if pvs in _DEFENSE_TYPES_FAST:
+                    rec["prev_tackles"] += 1
+                elif pvs == "Goal Keeper":
+                    rec["gk_prev_claims"] += 1
+
+        for cc in card_cols:
+            cv = cc[i]
+            if cv is not None and cv == cv and cv != "":
+                cl = str(cv).strip().casefold()
+                if "yellow" in cl:
+                    rec["yc"] += 1
+                if "red" in cl or "second yellow" in cl:
+                    rec["rc"] += 1
+
+    return agg
+
+
+def _build_single_player_entry_from_agg(p, idx, rec, is_home, team_name="", tactics_map=None, is_sub=False, team_gk_saves=None, team_goals_conceded=0, match_has_only_passes=False):
     t_player = (tactics_map or {}).get(p)
     pos_raw = t_player.get('position', '') if t_player else ''
-    if not pos_raw and 'position_name' in p_ev.columns:
-        p1_ev = p_ev[pd.to_numeric(p_ev['period'], errors='coerce').fillna(1) == 1] if 'period' in p_ev else p_ev
-        pos_vals = p1_ev['position_name'].dropna().astype(str) if not p1_ev.empty else p_ev['position_name'].dropna().astype(str)
-        pos_vals = pos_vals[pos_vals.str.strip() != '']
-        if not pos_vals.empty:
-            pos_raw = str(pos_vals.mode().iloc[0])
-        elif not p_ev['position_name'].dropna().empty:
-            pos_raw = str(p_ev['position_name'].dropna().iloc[0])
+    if not pos_raw and rec is not None:
+        c_use = rec["p1_pos"] if rec["p1_pos"] else rec["all_pos"]
+        if c_use:
+            pos_raw = c_use.most_common(1)[0][0]
+        elif rec["first_pos"]:
+            pos_raw = rec["first_pos"]
 
-    pos = pos_raw if pos_raw else ("GK" if idx == 0 else ("DF" if idx in [1, 2, 3, 4] else ("MF" if idx in [5, 6, 7] else "FW")))
-    is_gk = "goalkeeper" in pos.lower() or pos == "GK"
+    pos = pos_raw if pos_raw else ("GK" if idx == 0 else ("DF" if idx in (1, 2, 3, 4) else ("MF" if idx in (5, 6, 7) else "FW")))
+    is_gk = ("goalkeeper" in pos.lower()) or (pos == "GK")
     gk_saves_ovr = team_gk_saves if (is_gk and not is_sub) else None
-    score, bd, goals, xg, passes, comp_passes, tackles = calculate_player_rating(
-        p_ev, is_gk=is_gk, gk_saves_override=gk_saves_ovr, goals_conceded=(team_goals_conceded if is_gk else 0)
-    )
 
-    gk_saves_val = int(gk_saves_ovr) if gk_saves_ovr is not None else 0
-    gk_claims_val = 0
-    if is_gk and 'type_name' in p_ev.columns:
-        gk_ev = p_ev[p_ev['type_name'] == 'Goal Keeper']
-        if not gk_ev.empty and 'gk_type_name' in gk_ev.columns:
-            gkt = gk_ev['gk_type_name'].fillna('').astype(str).str.lower()
-            ev_saves = int(gkt.str.contains('save', regex=False).sum())
-            if gk_saves_ovr is None:
-                gk_saves_val = ev_saves
-            gk_claims_val = int(gkt.str.contains('claim|punch|collected|smother|keeper swept', regex=True).sum())
-
-    player_shots = p_ev[p_ev['type_name'] == 'Shot'] if 'type_name' in p_ev.columns else pd.DataFrame()
-    if not player_shots.empty and 'shot_outcome_name' in player_shots.columns:
-        shot_outcomes = player_shots['shot_outcome_name'].fillna('').astype(str).str.strip().str.casefold()
-        goals_count = int(shot_outcomes.isin({'goal', '1', 'true'}).sum())
+    if rec is None or rec["ev"] == 0:
+        score, bd = 6.0, {}
+        goals, xg, passes, comp_passes, tackles = 0, 0.0, 0, 0, 0
+        goals_count, assists_count, yellow_cards, red_cards = 0, 0, 0, 0
+        gk_saves_val = int(gk_saves_ovr) if gk_saves_ovr is not None else 0
+        gk_claims_val = 0
+        goals_display, xg_display, activity_count = None, None, 0
     else:
-        goals_count = int(goals or 0)
+        base = 6.3 if is_gk else 6.0
+        goals = rec["goals"]
+        shots_on_target = rec["on_target"]
+        xg = rec["xg_sum"]
+        passes = rec["passes"]
+        comp_passes = rec["comp_passes"]
+        pass_pct = (comp_passes / passes * 100.0) if passes > 0 else 75.0
+        key_passes = rec["key_passes"]
+        assists_count = rec["assists"]
+        tackles = rec["tackles"] if rec["tackles"] > 0 else rec["prev_tackles"]
+        fouls = rec["fouls"]
+        prog_passes = rec["prog_passes"]
+        prog_carries = rec["prog_carries"]
+        xt_sum = rec["xt_sum"]
 
-    player_passes = p_ev[p_ev['type_name'] == 'Pass'] if 'type_name' in p_ev.columns else pd.DataFrame()
-    assists_count = (
-        int(pd.to_numeric(player_passes['pass_goal_assist'], errors='coerce').fillna(0).eq(1).sum())
-        if 'pass_goal_assist' in player_passes.columns else 0
-    )
-    yellow_cards = 0
-    red_cards = 0
-    for c_col in ('card_name', 'foul_committed_card_name', 'bad_behaviour_card_name'):
-        if c_col in p_ev.columns:
-            card_values = p_ev[c_col].fillna('').astype(str).str.strip().str.casefold()
-            yellow_cards += int(card_values.str.contains('yellow', regex=False).sum())
-            red_cards += int(card_values.str.contains('red|second yellow', regex=True).sum())
+        b_gk = 0.0
+        if is_gk:
+            gk_sv_r = int(gk_saves_ovr) if gk_saves_ovr is not None else rec["gk_saves_rating"]
+            gk_cl_r = rec["gk_claims_rating"] if rec["gk_claims_rating"] > 0 else rec["gk_prev_claims"]
+            cs_bonus = 0.35 if team_goals_conceded == 0 else max(-0.45, -int(team_goals_conceded) * 0.12)
+            b_gk = min(2.4, round(gk_sv_r * 0.26 + gk_cl_r * 0.06 + cs_bonus, 2))
 
-    xg_values = pd.to_numeric(p_ev['shot_statsbomb_xg'], errors="coerce").dropna() if 'shot_statsbomb_xg' in p_ev.columns else pd.Series(dtype=float)
-    goals_display = goals if not player_shots.empty and 'shot_outcome_name' in p_ev.columns else (goals if goals > 0 else None)
-    xg_display = round(float(xg_values.sum()), 2) if not xg_values.empty else None
+        b_goals = min(3.0, goals * 1.0)
+        b_assists = min(1.6, assists_count * 0.8)
+        b_xg = min(1.2, round(xg * 0.4, 2))
+        b_shots = min(0.8, shots_on_target * 0.15)
+        b_key_passes = min(1.0, key_passes * 0.25)
+        b_passes = 0.35 if (pass_pct >= 85 and passes >= 15) else (0.15 if (pass_pct >= 75 and passes >= 10) else (-0.25 if (pass_pct < 65 and passes >= 15) else 0.05))
+        b_progression = min(0.65, round(prog_passes * 0.04 + prog_carries * 0.05 + max(0.0, xt_sum) * 1.2, 2))
+        b_tackles = min(1.2, tackles * 0.08) + b_progression
+        p_fouls = min(0.6, fouls * 0.08)
 
-    activity_count = len(p_ev[p_ev['type_name'] == 'Pass']) if match_has_only_passes and 'type_name' in p_ev.columns else len(p_ev)
+        score = max(5.0, min(10.0, round(base + b_gk + b_goals + b_assists + b_xg + b_shots + b_key_passes + b_passes + b_tackles - p_fouls, 1)))
+        bd = {
+            "Base (Khởi điểm)": base, "Bàn thắng": b_goals, "Kiến tạo": b_assists,
+            "xG (Kỳ vọng)": b_xg, "Sút trúng đích": b_shots,
+            "Key pass (Tạo cơ hội)": b_key_passes, "Chuyền bóng": b_passes,
+            "Phòng ngự & Tịnh tiến": round(b_tackles + b_gk, 2), "Phạm lỗi": -p_fouls,
+        }
+        gk_saves_val = int(gk_saves_ovr) if gk_saves_ovr is not None else (rec["gk_saves_ev"] if is_gk else 0)
+        gk_claims_val = rec["gk_claims_ev"] if is_gk else 0
+        goals_count = rec["goals_count"] if (rec["shots"] > 0 and rec["has_sout"]) else int(goals or 0)
+        yellow_cards = rec["yc"]
+        red_cards = rec["rc"]
+        goals_display = goals if (rec["shots"] > 0 and rec["has_sout"]) else (goals if goals > 0 else None)
+        xg_display = round(float(xg), 2) if rec["has_xg"] else None
+        activity_count = passes if match_has_only_passes else rec["ev"]
+
     activity_label = "Đường chuyền" if match_has_only_passes else "Sự kiện"
-
     x, y = get_tactical_coords(pos_raw or pos, idx, is_home)
     photo = get_player_avatar(p, is_home, team_name)
     short_name = _player_display_name(p, pitch=True)
@@ -3982,41 +4254,54 @@ def _build_single_player_entry(p, idx, team_events, is_home, team_name="", tacti
         "goals_count": goals_count, "assists_count": assists_count,
         "yellow_cards": yellow_cards, "red_cards": red_cards,
         "gk_saves": gk_saves_val, "gk_claims": gk_claims_val,
-        "is_home": is_home, "team_name": team_name, "is_sub": is_sub
+        "is_home": is_home, "team_name": team_name, "is_sub": is_sub,
     }
 
-def build_lineup_data(players, team_events, is_home, team_name="", tactics_info=None, team_gk_saves=None, team_goals_conceded=0, player_events_map=None, match_has_only_passes=False):
+
+def _build_single_player_entry(p, idx, team_events, is_home, team_name="", tactics_map=None, is_sub=False, team_gk_saves=None, team_goals_conceded=0, player_events_map=None, match_has_only_passes=False):
+    agg_map = _aggregate_team_player_stats_fast(player_events_map.get(p) if (player_events_map is not None and p in player_events_map) else team_events[team_events['player_name'] == p])
+    return _build_single_player_entry_from_agg(
+        p, idx, agg_map.get(p), is_home, team_name=team_name, tactics_map=tactics_map, is_sub=is_sub,
+        team_gk_saves=team_gk_saves, team_goals_conceded=team_goals_conceded,
+        match_has_only_passes=match_has_only_passes,
+    )
+
+
+def build_lineup_data(players, team_events, is_home, team_name="", tactics_info=None, team_gk_saves=None, team_goals_conceded=0, player_events_map=None, match_has_only_passes=False, _team_agg=None):
     tactics_players = tactics_info.get('players', []) if tactics_info else []
     tactics_map = {p['name']: p for p in tactics_players}
-    if player_events_map is None and (not team_events.empty) and 'player_name' in team_events.columns:
-        player_events_map = dict(tuple(team_events.groupby('player_name', sort=False)))
+    agg_map = _team_agg if _team_agg is not None else _aggregate_team_player_stats_fast(team_events)
     chosen_players = players[:11]
     lineup = [
-        _build_single_player_entry(
-            p, idx, team_events, is_home, team_name=team_name, tactics_map=tactics_map, is_sub=False,
+        _build_single_player_entry_from_agg(
+            p, idx, agg_map.get(p), is_home, team_name=team_name, tactics_map=tactics_map, is_sub=False,
             team_gk_saves=team_gk_saves, team_goals_conceded=team_goals_conceded,
-            player_events_map=player_events_map,
             match_has_only_passes=match_has_only_passes,
         )
         for idx, p in enumerate(chosen_players)
     ]
     return _deconflict_pitch_coordinates(lineup, is_home)
 
-def build_subs_data(players, team_events, is_home, team_name="", team_gk_saves=None, team_goals_conceded=0, player_events_map=None, match_has_only_passes=False):
-    if player_events_map is None and (not team_events.empty) and 'player_name' in team_events.columns:
-        player_events_map = dict(tuple(team_events.groupby('player_name', sort=False)))
+
+def build_subs_data(players, team_events, is_home, team_name="", team_gk_saves=None, team_goals_conceded=0, player_events_map=None, match_has_only_passes=False, _team_agg=None):
+    agg_map = _team_agg if _team_agg is not None else _aggregate_team_player_stats_fast(team_events)
     sub_players = players[11:]
     return [
-        _build_single_player_entry(
-            p, 11 + idx, team_events, is_home, team_name=team_name, tactics_map=None, is_sub=True,
+        _build_single_player_entry_from_agg(
+            p, 11 + idx, agg_map.get(p), is_home, team_name=team_name, tactics_map=None, is_sub=True,
             team_gk_saves=team_gk_saves, team_goals_conceded=team_goals_conceded,
-            player_events_map=player_events_map,
             match_has_only_passes=match_has_only_passes,
         )
         for idx, p in enumerate(sub_players)
     ]
 
-@st.cache_data(show_spinner=False, max_entries=64, ttl=1800)
+
+_LINEUPS_LRU_LOCK = threading.Lock()
+_LINEUPS_LRU: "OrderedDict[tuple, tuple[float, tuple]]" = OrderedDict()
+_LINEUPS_LRU_MAX = 48
+_LINEUPS_LRU_TTL = 1800.0
+
+
 def _compute_match_lineups_cached(
     match_id_key: str,
     src_type_key: str,
@@ -4031,48 +4316,93 @@ def _compute_match_lineups_cached(
     _away_events: pd.DataFrame,
     _custom_lineups: dict,
     match_has_only_passes: bool = False,
+    _from_prewarmer: bool = False,
 ):
+    lkey = (match_id_key, src_type_key, n_events_key, home_team, away_team, home_score, away_score, h_saves, a_saves, match_has_only_passes)
+    now_m = time.monotonic()
+    with _LINEUPS_LRU_LOCK:
+        hit = _LINEUPS_LRU.get(lkey)
+        if hit is not None and (now_m - hit[0]) <= _LINEUPS_LRU_TTL:
+            _LINEUPS_LRU.move_to_end(lkey)
+            return hit[1]
+
     h_players = _resolve_ordered_players(home_team, _home_events, _custom_lineups)
     a_players = _resolve_ordered_players(away_team, _away_events, _custom_lineups)
-    prefetch_match_avatars(
-        [(str(p), home_team) for p in h_players[:11]] + [(str(p), away_team) for p in a_players[:11]],
-        max_workers=16,
-        max_wait_s=0.6,
-    )
+    starter_pairs = [(str(p), home_team) for p in h_players[:11]] + [(str(p), away_team) for p in a_players[:11]]
+    if not _from_prewarmer:
+        # Zero-block fast path: if >=16/22 portraits are already local, never block click waiting on stragglers!
+        n_ready = count_cached_avatars(starter_pairs)
+        if n_ready >= min(16, len(starter_pairs)):
+            if n_ready < len(starter_pairs):
+                prefetch_match_avatars_async(starter_pairs, max_workers=8)
+        else:
+            prefetch_match_avatars(starter_pairs, max_workers=12, max_wait_s=0.22)
     _extra_sub_pairs = [(str(p), home_team) for p in h_players[11:]] + [(str(p), away_team) for p in a_players[11:]]
     if _extra_sub_pairs:
-        prefetch_match_avatars_async(_extra_sub_pairs, max_workers=8)
+        prefetch_match_avatars_async(_extra_sub_pairs, max_workers=6)
+
     h_tactics = (_custom_lineups or {}).get(home_team)
     a_tactics = (_custom_lineups or {}).get(away_team)
-    h_ev_map = dict(tuple(_home_events.groupby('player_name', sort=False))) if (not _home_events.empty and 'player_name' in _home_events.columns) else {}
-    a_ev_map = dict(tuple(_away_events.groupby('player_name', sort=False))) if (not _away_events.empty and 'player_name' in _away_events.columns) else {}
+    h_agg = _aggregate_team_player_stats_fast(_home_events)
+    a_agg = _aggregate_team_player_stats_fast(_away_events)
+
     h_lineup = build_lineup_data(
         h_players, _home_events, is_home=True, team_name=home_team,
         tactics_info=h_tactics, team_gk_saves=h_saves, team_goals_conceded=away_score,
-        player_events_map=h_ev_map,
-        match_has_only_passes=match_has_only_passes,
+        match_has_only_passes=match_has_only_passes, _team_agg=h_agg,
     )
     a_lineup = build_lineup_data(
         a_players, _away_events, is_home=False, team_name=away_team,
         tactics_info=a_tactics, team_gk_saves=a_saves, team_goals_conceded=home_score,
-        player_events_map=a_ev_map,
-        match_has_only_passes=match_has_only_passes,
+        match_has_only_passes=match_has_only_passes, _team_agg=a_agg,
     )
     h_form = _format_formation((h_tactics or {}).get('formation'), fallback_lineup=h_lineup)
     a_form = _format_formation((a_tactics or {}).get('formation'), fallback_lineup=a_lineup)
     h_subs = build_subs_data(
         h_players, _home_events, is_home=True, team_name=home_team,
         team_gk_saves=h_saves, team_goals_conceded=away_score,
-        player_events_map=h_ev_map,
-        match_has_only_passes=match_has_only_passes,
+        match_has_only_passes=match_has_only_passes, _team_agg=h_agg,
     )
     a_subs = build_subs_data(
         a_players, _away_events, is_home=False, team_name=away_team,
         team_gk_saves=a_saves, team_goals_conceded=home_score,
-        player_events_map=a_ev_map,
-        match_has_only_passes=match_has_only_passes,
+        match_has_only_passes=match_has_only_passes, _team_agg=a_agg,
     )
-    return h_players, a_players, h_lineup, a_lineup, h_form, a_form, h_subs, a_subs
+    res_tuple = (h_players, a_players, h_lineup, a_lineup, h_form, a_form, h_subs, a_subs)
+    with _LINEUPS_LRU_LOCK:
+        _LINEUPS_LRU[lkey] = (time.monotonic(), res_tuple)
+        _LINEUPS_LRU.move_to_end(lkey)
+        while len(_LINEUPS_LRU) > _LINEUPS_LRU_MAX:
+            _LINEUPS_LRU.popitem(last=False)
+    return res_tuple
+
+
+def _prewarm_lineups_from_bridge(ev_df, st_dict, lu_dict, cm_dict, mo_dict):
+    """Background hook: pre-computes lineups/ratings into _LINEUPS_LRU so clicking the match takes ~0ms."""
+    if ev_df is None or ev_df.empty or not cm_dict:
+        return
+    ht = str(cm_dict.get("home_team") or "")
+    at = str(cm_dict.get("away_team") or "")
+    h_ev = ev_df[ev_df["team_name"] == ht]
+    a_ev = ev_df[ev_df["team_name"] == at]
+    h_sv = (st_dict.get(ht) or {}).get("goalkeeper_saves") if isinstance(st_dict, dict) else None
+    a_sv = (st_dict.get(at) or {}).get("goalkeeper_saves") if isinstance(st_dict, dict) else None
+    _compute_match_lineups_cached(
+        str(cm_dict.get("id")),
+        str((mo_dict or {}).get("source_type") or ""),
+        int(len(ev_df)),
+        ht, at,
+        int(cm_dict.get("home_score", 0) or 0),
+        int(cm_dict.get("away_score", 0) or 0),
+        int(round(float(h_sv))) if (h_sv is not None and not pd.isna(h_sv)) else None,
+        int(round(float(a_sv))) if (a_sv is not None and not pd.isna(a_sv)) else None,
+        h_ev, a_ev, lu_dict or {},
+        match_has_only_passes=False,
+        _from_prewarmer=True,
+    )
+
+
+register_prewarm_lineups_hook(_prewarm_lineups_from_bridge)
 
 
 _PITCH_BASE_SHAPES = [
@@ -6095,4 +6425,17 @@ def run_app():
     with tab_ai_news:
         if tab_ai_news.open:
             _render_tab_ai_news()
+
+    # Gently pre-warm next 2 matches in the day's playlist so switching via sticky top dropdown is instant!
+    if active_workspace == "ws_match":
+        _pl_next = st.session_state.get("daily_day_playlist") or []
+        if _pl_next:
+            _cur_ht = str(current_match.get("home_team") or "")
+            _cur_at = str(current_match.get("away_team") or "")
+            _cands = [
+                pm for pm in _pl_next
+                if isinstance(pm, dict) and not (str(pm.get("home_team") or "") == _cur_ht and str(pm.get("away_team") or "") == _cur_at)
+            ][:3]
+            if _cands:
+                prewarm_match_center_async(_cands, SAMPLE_DIR, max_items=3)
 

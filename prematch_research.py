@@ -515,7 +515,7 @@ def _fetch_backfill_past_espn_results(today_vn_str: str) -> list[dict]:
     if not tasks:
         return []
     out = []
-    with ThreadPoolExecutor(max_workers=16) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         futs = [pool.submit(_fetch_espn_scoreboard_day, c, s, d, 3.0) for c, s, d in sorted(tasks)]
         for fut in as_completed(futs):
             try:
@@ -536,7 +536,7 @@ def _fetch_recent_live_espn_results(bucket_3m: int) -> list[dict]:
         for dt_s in dt_strs
     ]
     out = []
-    with ThreadPoolExecutor(max_workers=16) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         futs = [pool.submit(_fetch_espn_scoreboard_day, c, s, d, 2.5) for c, s, d in tasks]
         for fut in as_completed(futs):
             try:
