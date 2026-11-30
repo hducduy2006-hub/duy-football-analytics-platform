@@ -2038,20 +2038,19 @@ def _render_daily_schedule_fragment_impl(fixtures: list[dict], updated_vn: str, 
             st.session_state["daily_week_slider"] = wk
 
     avail_lgs = [lg for lg in _EXTENDED_LEAGUE_ORDER if any(m.get("league_code") == lg for m in fixtures)]
-    lg_opts = ["ALL", "TOP7"] + avail_lgs
+    lg_opts = ["ALL"] + avail_lgs
 
     # Pre-filter using live session_state keys so the clickable status bar counts always match on same render
     cur_lg = st.session_state.get("daily_lg_flt", "ALL")
     if cur_lg not in lg_opts:
         cur_lg = "ALL"
+        st.session_state["daily_lg_flt"] = "ALL"
     cur_q_low = str(st.session_state.get("daily_team_q") or "").strip().lower()
 
     flt_fixtures = []
     for m in fixtures:
         lg = str(m.get("league_code") or "")
-        if cur_lg == "TOP7" and lg not in ("ENG", "ESP", "ITA", "GER", "FRA", "UCL", "UEL"):
-            continue
-        elif cur_lg not in ("ALL", "TOP7") and lg != cur_lg:
+        if cur_lg != "ALL" and lg != cur_lg:
             continue
         if cur_q_low and cur_q_low not in f"{m.get('home_team', '')} {m.get('away_team', '')} {m.get('competition', '')}".lower():
             continue
@@ -2103,9 +2102,7 @@ def _render_daily_schedule_fragment_impl(fixtures: list[dict], updated_vn: str, 
     # Top filter & sync bar (gọn, không lặp nhãn thừa phía trên)
     def _fmt_lg(lg):
         if lg == "ALL":
-            return "🌍 Tất cả (13 giải)"
-        if lg == "TOP7":
-            return "🌟 Top 5 + C1/C2"
+            return f"🌍 Tất cả ({len(avail_lgs)} giải)"
         if lg == "INTL_FR":
             return "🌍 Giao hữu ĐTQG"
         return LEAGUE_META.get(lg, (lg, lg))[0]

@@ -41,9 +41,9 @@ LEAGUE_META = {
     "ITA": ("🇮🇹 Serie A", "Serie A", "ita.1"),
     "GER": ("🇩🇪 Bundesliga", "Bundesliga", "ger.1"),
     "FRA": ("🇫🇷 Ligue 1", "Ligue 1", "fra.1"),
-    "UCL": ("⚽ Champions League", "Champions League", "uefa.champions"),
-    "UEL": ("🏆 Europa League", "Europa League", "uefa.europa"),
-    "UECL": ("🏅 Conference League", "Conference League", "uefa.europa.conf"),
+    "UCL": ("⚽ Champions League (C1)", "Champions League", "uefa.champions"),
+    "UEL": ("🏆 Europa League (C2)", "Europa League", "uefa.europa"),
+    "UECL": ("🏅 Conference League (C3)", "Conference League", "uefa.europa.conf"),
     "ENG2": ("🏴󠁧󠁢󠁥󠁮󠁧󠁿 EFL Championship", "Championship", "eng.2"),
     "POR": ("🇵🇹 Liga Portugal", "Liga Portugal", "por.1"),
     "NED": ("🇳🇱 Eredivisie", "Eredivisie", "ned.1"),
@@ -70,7 +70,7 @@ CATALOG_CATEGORY_MAP = {
     "TUR": "🇹🇷 Turkish Süper Lig",
 }
 
-LEAGUE_ORDER = ["ENG", "UCL", "ESP", "ITA", "GER", "FRA", "UEL", "UECL", "ENG2", "POR", "NED", "SCO", "TUR"]
+LEAGUE_ORDER = ["UCL", "UEL", "UECL", "ENG", "ESP", "ITA", "GER", "FRA", "ENG2", "POR", "NED", "SCO", "TUR"]
 
 
 def compact_html(raw_html: str) -> str:
@@ -2013,10 +2013,14 @@ def render_prematch_research_workspace(
                 ],
                 key="scan_preset",
             )
+            scan_avail_lgs = [lg for lg in LEAGUE_ORDER if lg in set(up_df["league"].unique())]
+            scan_lg_opts = ["ALL"] + scan_avail_lgs
+            if st.session_state.get("scan_lg") not in scan_lg_opts:
+                st.session_state["scan_lg"] = "ALL"
             scan_lg = sc3.selectbox(
                 "Giải đấu:",
-                ["TOP7", "ALL"] + [lg for lg in LEAGUE_ORDER if lg in set(up_df["league"].unique())],
-                format_func=lambda c: "🌟 Top 5 + UCL/UEL" if c == "TOP7" else ("🌍 Tất cả 13 giải" if c == "ALL" else LEAGUE_META.get(c, (c, c, ""))[0]),
+                scan_lg_opts,
+                format_func=lambda c: f"🌍 Tất cả ({len(scan_avail_lgs)} giải)" if c == "ALL" else LEAGUE_META.get(c, (c, c, ""))[0],
                 key="scan_lg",
             )
 
@@ -2024,9 +2028,7 @@ def render_prematch_research_workspace(
                 (up_active_df["match_date"] >= (today_dt - timedelta(days=1)).strftime("%Y-%m-%d"))
                 & (up_active_df["match_date"] <= (today_dt + timedelta(days=scan_days)).strftime("%Y-%m-%d"))
             ]
-            if scan_lg == "TOP7":
-                sc_df = sc_df[sc_df["league"].isin(["ENG", "ESP", "ITA", "GER", "FRA", "UCL", "UEL"])]
-            elif scan_lg != "ALL":
+            if scan_lg != "ALL":
                 sc_df = sc_df[sc_df["league"] == scan_lg]
 
             if sc_df.empty:
