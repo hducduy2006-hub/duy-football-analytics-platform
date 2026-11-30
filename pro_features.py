@@ -2603,9 +2603,13 @@ def render_live_and_multimatch_workspace(
 ):
     with st.container(key="sticky_top_nav_live"):
         lv_b, lv_t = st.columns([1.35, 3.65], gap="small", vertical_alignment="center")
-        if lv_b.button("← Quay lại Lịch Đấu Hôm Nay", key="live_back_to_today", width="stretch"):
-            st.session_state["pending_workspace"] = "ws_today"
-            st.rerun()
+        lv_b.button(
+            "← Quay lại Lịch Đấu Hôm Nay",
+            key="live_back_to_today",
+            width="stretch",
+            on_click=_select_workspace_cb,
+            args=("ws_today",),
+        )
         lv_t.markdown(
             '<div style="font-size:16px;font-weight:900;color:#F8FAFC;line-height:1.2;">📡 Trực Tiếp & Tiện Ích</div>',
             unsafe_allow_html=True,

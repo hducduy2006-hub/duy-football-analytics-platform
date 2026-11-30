@@ -4697,7 +4697,7 @@ def _run_app_impl():
 
     if not _daily_mc_loaded and src_type == "espn_live_result":
         _fx_espn = selected_match_meta.get("espn_fixture") or {}
-        if isinstance(_fx_espn, dict) and _fx_espn and active_workspace == "ws_match":
+        if isinstance(_fx_espn, dict) and _fx_espn and active_workspace in ("ws_match", "ws_live"):
             match_events, custom_stats_dict, custom_lineups, match_squads, current_match, _meta_ov = build_full_match_center_bundle(
                 _fx_espn,
                 SAMPLE_DIR,
@@ -4879,8 +4879,16 @@ def _run_app_impl():
     match_event_types = set(match_events['type_name'].dropna().astype(str).unique()) if 'type_name' in match_events.columns else set()
     match_has_only_passes = match_event_types == {"Pass"}
 
-    home_events = match_events[match_events['team_name'] == current_match['home_team']]
-    away_events = match_events[match_events['team_name'] == current_match['away_team']]
+    home_events = (
+        match_events[match_events['team_name'] == current_match.get('home_team')]
+        if (isinstance(match_events, pd.DataFrame) and not match_events.empty and 'team_name' in match_events.columns)
+        else pd.DataFrame()
+    )
+    away_events = (
+        match_events[match_events['team_name'] == current_match.get('away_team')]
+        if (isinstance(match_events, pd.DataFrame) and not match_events.empty and 'team_name' in match_events.columns)
+        else pd.DataFrame()
+    )
 
     def _get_team_stats(team_name):
         if custom_stats_dict and team_name in custom_stats_dict:
