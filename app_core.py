@@ -1467,9 +1467,20 @@ def _pass_summary(pass_events):
         else:
             progressive_completed = progressive
 
-    key_passes = _count_flag(pass_events, 'pass_shot_assist')
-    if key_passes is None and 'pass_assisted_shot_id' in pass_events.columns:
+    assists = _count_flag(pass_events, 'pass_goal_assist')
+    has_sa = 'pass_shot_assist' in pass_events.columns
+    has_ga = 'pass_goal_assist' in pass_events.columns
+    if has_sa or has_ga:
+        kp_mask = pd.Series(False, index=pass_events.index)
+        if has_sa:
+            kp_mask = kp_mask | _true_mask(pass_events['pass_shot_assist'])
+        if has_ga:
+            kp_mask = kp_mask | _true_mask(pass_events['pass_goal_assist'])
+        key_passes = int(kp_mask.sum())
+    elif 'pass_assisted_shot_id' in pass_events.columns:
         key_passes = int(pass_events['pass_assisted_shot_id'].notna().sum())
+    else:
+        key_passes = None
 
     crosses = _count_indicator(pass_events, 'Crosses') if 'Crosses' in pass_events.columns else _count_flag(pass_events, 'pass_cross')
     crosses_completed = _count_indicator(pass_events, 'Successful Crosses')
@@ -1573,20 +1584,22 @@ def calculate_player_rating(p_events, is_gk=False, gk_saves_override=0, goals_co
 
     p_passes = p_events[p_events['type_name'] == 'Pass'] if 'type_name' in p_events.columns else pd.DataFrame()
     tot_passes = len(p_passes)
-    if 'pass_outcome_name' in p_passes.columns and p_passes['pass_outcome_name'].notna().any():
-        comp_passes = len(p_passes[p_passes['pass_outcome_name'].isin(['', 'Complete', 'completed']) | p_passes['pass_outcome_name'].isna()])
-    elif 'Successful Passes' in p_passes.columns:
-        comp_passes = int(pd.to_numeric(p_passes['Successful Passes'], errors='coerce').fillna(0).sum())
-    elif 'pass_outcome_name' in p_passes.columns:
-        comp_passes = len(p_passes[p_passes['pass_outcome_name'].isin(['', 'Complete', 'completed']) | p_passes['pass_outcome_name'].isna()])
-    else:
-        comp_passes = tot_passes
+    _pm_rating = _pass_success_mask(p_passes) if not p_passes.empty else None
+    comp_passes = int(_pm_rating.sum()) if _pm_rating is not None else tot_passes
 
     pass_pct = (comp_passes / tot_passes * 100) if tot_passes > 0 else 75.0
-    key_passes = len(p_passes[pd.to_numeric(p_passes.get('pass_shot_assist'), errors='coerce').fillna(0).eq(1)]) if 'pass_shot_assist' in p_passes.columns else 0
-    if key_passes == 0 and 'pass_assisted_shot_id' in p_passes.columns:
+    assists = int(_true_mask(p_passes['pass_goal_assist']).sum()) if ('pass_goal_assist' in p_passes.columns and not p_passes.empty) else 0
+    if not p_passes.empty and ('pass_shot_assist' in p_passes.columns or 'pass_goal_assist' in p_passes.columns):
+        _kp_m = pd.Series(False, index=p_passes.index)
+        if 'pass_shot_assist' in p_passes.columns:
+            _kp_m = _kp_m | _true_mask(p_passes['pass_shot_assist'])
+        if 'pass_goal_assist' in p_passes.columns:
+            _kp_m = _kp_m | _true_mask(p_passes['pass_goal_assist'])
+        key_passes = int(_kp_m.sum())
+    elif 'pass_assisted_shot_id' in p_passes.columns and not p_passes.empty:
         key_passes = int(p_passes['pass_assisted_shot_id'].notna().sum())
-    assists = len(p_passes[pd.to_numeric(p_passes.get('pass_goal_assist'), errors='coerce').fillna(0).eq(1)]) if 'pass_goal_assist' in p_passes.columns else 0
+    else:
+        key_passes = 0
 
     defense_types = ['Duel', 'Interception', 'Ball Recovery', 'Block', 'Clearance']
     tackles = len(p_events[p_events.get('type_name', '').isin(defense_types)]) if 'type_name' in p_events.columns else 0
@@ -1594,11 +1607,12 @@ def calculate_player_rating(p_events, is_gk=False, gk_saves_override=0, goals_co
         tackles = int(p_events['previous_event'].fillna('').astype(str).isin(defense_types).sum())
     fouls = len(p_events[p_events.get('type_name', '') == 'Foul Committed']) if 'type_name' in p_events.columns else 0
 
-    # Bonus từ chuyền tịnh tiến / kéo bóng / xT (hỗ trợ cả World Cup 2018 & StatsBomb)
+    # Bonus từ chuyền tịnh tiến / kéo bóng / xT (đồng bộ chuẩn ngưỡng dx >= 12.0 với _pass_summary)
     prog_passes = int(pd.to_numeric(p_passes['Successful Progressive Passes'], errors='coerce').fillna(0).sum()) if 'Successful Progressive Passes' in p_passes.columns else 0
-    if prog_passes == 0 and {'location_x', 'pass_end_location_x'}.issubset(p_passes.columns):
+    if prog_passes == 0 and {'location_x', 'pass_end_location_x'}.issubset(p_passes.columns) and not p_passes.empty:
         dx = pd.to_numeric(p_passes['pass_end_location_x'], errors='coerce') - pd.to_numeric(p_passes['location_x'], errors='coerce')
-        prog_passes = int((dx.fillna(0) >= 15.0).sum())
+        prog_mask = dx.fillna(0) >= 12.0
+        prog_passes = int((prog_mask & _pm_rating).sum()) if _pm_rating is not None else int(prog_mask.sum())
     prog_carries = int(pd.to_numeric(p_events['Progressive Carries'], errors='coerce').fillna(0).sum()) if 'Progressive Carries' in p_events.columns else 0
     xt_sum = float(pd.to_numeric(p_passes['xT'], errors='coerce').fillna(0).sum()) if 'xT' in p_passes.columns else 0.0
 
@@ -1610,7 +1624,7 @@ def calculate_player_rating(p_events, is_gk=False, gk_saves_override=0, goals_co
             gk_t = p_events['gk_type_name'].fillna('').astype(str)
             gk_saves = int(gk_t.str.contains('Saved', case=False, regex=False).sum())
             gk_claims = int(gk_t.isin(['Collected', 'Punch', 'Keeper Sweeper', 'Smother']).sum())
-        if gk_saves == 0 and gk_saves_override:
+        if gk_saves_override is not None:
             gk_saves = int(gk_saves_override)
         if gk_claims == 0 and 'previous_event' in p_events.columns:
             gk_claims = int((p_events['previous_event'] == 'Goal Keeper').sum())
@@ -1681,9 +1695,12 @@ def render_sofascore_player_panel(player_data, p_events, current_match, max_rati
     team_name = player_data.get('team_name', current_match.get('home_team', ''))
     is_home = (team_name == current_match.get('home_team', ''))
 
-    # 1. Số phút thi đấu chính xác (tính cả hiệp phụ 120' và thời điểm thay người vào/ra)
+    # 1. Số phút thi đấu chính xác (tính đúng phút trực tiếp khi trận đang đá, hiệp phụ 120' và thay người vào/ra)
     has_et = _has_extra_time(match_events)
-    full_match_mins = 120 if has_et else 90
+    if current_match.get('live_state') == 'in' and current_match.get('live_minute'):
+        full_match_mins = max(1, int(current_match['live_minute']))
+    else:
+        full_match_mins = 120 if has_et else 90
 
     min_in = 0
     min_out = full_match_mins
@@ -2382,7 +2399,7 @@ def parse_statsbomb_events_json(raw_events, match_id=None):
             p_data = e.get('pass') or {}
             if not p_data.get('outcome'):
                 stats_dict[team]['passes_completed'] += 1
-            if p_data.get('shot_assist'):
+            if p_data.get('shot_assist') or p_data.get('goal_assist'):
                 stats_dict[team]['key_passes'] += 1
             if (p_data.get('type') or {}).get('name') == 'Corner':
                 stats_dict[team]['corners'] += 1
@@ -2392,7 +2409,12 @@ def parse_statsbomb_events_json(raw_events, match_id=None):
         elif t_name == 'Shot':
             stats_dict[team]['shots'] += 1
             s_data = e.get('shot') or {}
-            s_xg = float(s_data.get('statsbomb_xg') or 0.0)
+            s_xg_raw = s_data.get('statsbomb_xg')
+            if s_xg_raw is None or pd.isna(s_xg_raw):
+                _sloc = e.get('location') or []
+                s_xg = float(estimate_xg(_sloc[0], _sloc[1])) if len(_sloc) >= 2 else 0.08
+            else:
+                s_xg = float(s_xg_raw)
             stats_dict[team]['xg'] += s_xg
             outcome = (s_data.get('outcome') or {}).get('name')
             if outcome in {'Goal', 'Saved', 'Saved to Post'}:
@@ -2696,6 +2718,12 @@ def render_shot_map(match_events, home_team, away_team, filter_choice="Tất c�
     
     h_goals = int(h_outcomes.eq('goal').sum())
     a_goals = int(a_outcomes.eq('goal').sum())
+    h_og = sum(1 for g in ((current_match or {}).get('goals') or []) if g.get('team') == home_team and g.get('is_og'))
+    a_og = sum(1 for g in ((current_match or {}).get('goals') or []) if g.get('team') == away_team and g.get('is_og'))
+    h_goals_tot = h_goals + h_og
+    a_goals_tot = a_goals + a_og
+    h_goals_str = f"{h_goals_tot} ({h_og} OG)" if h_og > 0 else str(h_goals_tot)
+    a_goals_str = f"{a_goals_tot} ({a_og} OG)" if a_og > 0 else str(a_goals_tot)
     
     h_acc_str = f"{h_on}/{h_tot} ({h_on/h_tot*100:.0f}%)" if h_tot > 0 else "0/0 (0%)"
     a_acc_str = f"{a_on}/{a_tot} ({a_on/a_tot*100:.0f}%)" if a_tot > 0 else "0/0 (0%)"
@@ -2724,7 +2752,7 @@ def render_shot_map(match_events, home_team, away_team, filter_choice="Tất c�
         + _mini_kpi_card("Tổng số cú sút", str(h_tot), str(a_tot), h_tot, a_tot)
         + _mini_kpi_card("Sút trúng đích", h_acc_str, a_acc_str, h_on, a_on)
         + _mini_kpi_card("Bàn thắng kỳ vọng (xG)", f"{h_xg:.2f}", f"{a_xg:.2f}", h_xg, a_xg)
-        + _mini_kpi_card("Bàn thắng (Goals)", str(h_goals), str(a_goals), h_goals, a_goals)
+        + _mini_kpi_card("Bàn thắng (Goals)", h_goals_str, a_goals_str, h_goals_tot, a_goals_tot)
         + '</div>'
     )
     st.markdown(kpi_html, unsafe_allow_html=True)
@@ -3903,14 +3931,14 @@ def _build_single_player_entry(p, idx, team_events, is_home, team_name="", tacti
         p_ev, is_gk=is_gk, gk_saves_override=gk_saves_ovr, goals_conceded=(team_goals_conceded if is_gk else 0)
     )
 
-    gk_saves_val = int(gk_saves_ovr or 0)
+    gk_saves_val = int(gk_saves_ovr) if gk_saves_ovr is not None else 0
     gk_claims_val = 0
     if is_gk and 'type_name' in p_ev.columns:
         gk_ev = p_ev[p_ev['type_name'] == 'Goal Keeper']
         if not gk_ev.empty and 'gk_type_name' in gk_ev.columns:
             gkt = gk_ev['gk_type_name'].fillna('').astype(str).str.lower()
             ev_saves = int(gkt.str.contains('save', regex=False).sum())
-            if gk_saves_ovr is None or ev_saves > gk_saves_val:
+            if gk_saves_ovr is None:
                 gk_saves_val = ev_saves
             gk_claims_val = int(gkt.str.contains('claim|punch|collected|smother|keeper swept', regex=True).sum())
 
@@ -4520,6 +4548,68 @@ def run_app():
 
     home_source_stats = _get_team_stats(current_match['home_team'])
     away_source_stats = _get_team_stats(current_match['away_team'])
+
+    def _reconcile_source_stats(raw_stats, t_ev: pd.DataFrame, opp_ev: pd.DataFrame) -> dict:
+        """Single source of truth reconciling Header, Tab 2, Tab 3 Shotmap, Tab 4/5 & Tab 6 AI."""
+        out = {}
+        if isinstance(raw_stats, dict):
+            out = dict(raw_stats)
+        elif raw_stats is not None and hasattr(raw_stats, 'to_dict'):
+            out = dict(raw_stats.to_dict())
+
+        # Filter regular/extra-time events (exclude period 5 penalty shootout to match Shotmap & Monte Carlo)
+        def _reg_only(df_in: pd.DataFrame) -> pd.DataFrame:
+            if df_in is None or df_in.empty:
+                return pd.DataFrame()
+            if 'period' in df_in.columns:
+                p_num = pd.to_numeric(df_in['period'], errors='coerce')
+                return df_in.loc[p_num.isna() | p_num.isin([1, 2, 3, 4])]
+            return df_in
+
+        reg_t = _reg_only(t_ev)
+        reg_o = _reg_only(opp_ev)
+
+        if not reg_t.empty and 'type_name' in reg_t.columns:
+            t_sh = reg_t[reg_t['type_name'] == 'Shot']
+            if not t_sh.empty:
+                out['shots'] = len(t_sh)
+                if 'shot_outcome_name' in t_sh.columns:
+                    so = t_sh['shot_outcome_name'].fillna('').astype(str).str.strip().str.casefold()
+                    n_on = int(so.isin({'goal', 'saved', 'saved to post'}).sum())
+                    n_blk = int(so.eq('blocked').sum())
+                    n_off = max(0, len(t_sh) - n_on - n_blk)
+                    out['shots_on_target'] = n_on
+                    out['blocked_shots'] = n_blk
+                    out['shots_off_target'] = n_off
+                if 'shot_statsbomb_xg' in t_sh.columns:
+                    xg_s = pd.to_numeric(t_sh['shot_statsbomb_xg'], errors='coerce').fillna(0.08)
+                    out['xg'] = round(float(xg_s.sum()), 2)
+
+            t_pa = reg_t[reg_t['type_name'] == 'Pass']
+            if not t_pa.empty:
+                ps_rec = _pass_summary(t_pa)
+                out['passes'] = int(ps_rec['attempted'] or 0)
+                if ps_rec['completed'] is not None:
+                    out['passes_completed'] = int(ps_rec['completed'])
+                if ps_rec['key_passes'] is not None:
+                    out['key_passes'] = int(ps_rec['key_passes'])
+
+        # If goalkeeper_saves is absent, derive canonically from opponent's Saved shots
+        if out.get('goalkeeper_saves') is None or pd.isna(out.get('goalkeeper_saves')):
+            if not reg_o.empty and 'type_name' in reg_o.columns and 'shot_outcome_name' in reg_o.columns:
+                o_sh = reg_o[reg_o['type_name'] == 'Shot']
+                o_so = o_sh['shot_outcome_name'].fillna('').astype(str).str.strip().str.casefold()
+                out['goalkeeper_saves'] = int(o_so.isin({'saved', 'saved to post'}).sum())
+
+        return out
+
+    home_source_stats = _reconcile_source_stats(home_source_stats, home_events, away_events)
+    away_source_stats = _reconcile_source_stats(away_source_stats, away_events, home_events)
+    # Guarantee possession percentage always sums strictly to 100.0%
+    if home_source_stats.get('possession_pct') is not None and not pd.isna(home_source_stats.get('possession_pct')):
+        _hp_c = round(float(home_source_stats['possession_pct']), 1)
+        home_source_stats['possession_pct'] = _hp_c
+        away_source_stats['possession_pct'] = round(100.0 - _hp_c, 1)
 
     def _safe_int_stat(stats_obj, col_name):
         if stats_obj is None:
@@ -5731,14 +5821,25 @@ def run_app():
             st.info("Chưa đủ dữ liệu mạng lưới.")
         else:
             network_success = _pass_success_mask(network_team_passes)
-            network_passes = network_team_passes.loc[network_success].copy() if network_success is not None else network_team_passes.copy()
-            network_passes = network_passes.dropna(subset=["player_name", "pass_recipient_name"])
-            network_passes = network_passes[network_passes['player_name'] != network_passes['pass_recipient_name']]
+            network_comp_all = network_team_passes.loc[network_success].copy() if network_success is not None else network_team_passes.copy()
+            team_comp_total = len(network_comp_all)
+            network_passes = network_comp_all.dropna(subset=["player_name", "pass_recipient_name"]).copy()
+            network_passes["player_name"] = network_passes["player_name"].astype(str).str.strip()
+            network_passes["pass_recipient_name"] = network_passes["pass_recipient_name"].astype(str).str.strip()
+            network_passes = network_passes[
+                (network_passes["player_name"] != "") &
+                (network_passes["pass_recipient_name"] != "") &
+                (network_passes["player_name"].str.lower() != "nan") &
+                (network_passes["pass_recipient_name"].str.lower() != "nan") &
+                (network_passes["player_name"] != network_passes["pass_recipient_name"])
+            ]
             edge_counts = network_passes.groupby(["player_name", "pass_recipient_name"]).size().reset_index(name="Số chuyền")
 
             starts = network_team_passes[["player_name", "location_x", "location_y"]].rename(columns={"player_name": "Cầu thủ", "location_x": "x", "location_y": "y"})
-            ends = network_team_passes[["pass_recipient_name", "pass_end_location_x", "pass_end_location_y"]].rename(columns={"pass_recipient_name": "Cầu thủ", "pass_end_location_x": "x", "pass_end_location_y": "y"})
+            ends = network_passes[["pass_recipient_name", "pass_end_location_x", "pass_end_location_y"]].rename(columns={"pass_recipient_name": "Cầu thủ", "pass_end_location_x": "x", "pass_end_location_y": "y"})
             player_positions = pd.concat([starts, ends], ignore_index=True)
+            player_positions["Cầu thủ"] = player_positions["Cầu thủ"].astype(str).str.strip()
+            player_positions = player_positions[(player_positions["Cầu thủ"] != "") & (player_positions["Cầu thủ"].str.lower() != "nan")]
             player_positions["x"] = pd.to_numeric(player_positions["x"], errors="coerce")
             player_positions["y"] = pd.to_numeric(player_positions["y"], errors="coerce")
             player_positions = player_positions.dropna(subset=["Cầu thủ", "x", "y"])
@@ -5784,7 +5885,12 @@ def run_app():
                 top_pair_str = f"{_player_display_name(str(top_edge_row['player_name']), pitch=True)} ➔ {_player_display_name(str(top_edge_row['pass_recipient_name']), pitch=True)}"
 
                 k_net1, k_net2, k_net3, k_net4 = st.columns(4, gap="small")
-                k_net1.metric("Chuyền phối hợp thành công", f"{len(network_passes):,}", border=True)
+                _net_pass_val = (
+                    f"{team_comp_total:,}"
+                    if len(network_passes) == team_comp_total
+                    else f"{team_comp_total:,} ({len(network_passes):,} phối hợp)"
+                )
+                k_net1.metric("Chuyền chính xác", _net_pass_val, border=True)
                 k_net2.metric(f"Liên kết (≥ {min_link_count} chuyền)", f"{len(visible_edges):,} cặp", border=True)
                 k_net3.metric("Trạm luân chuyển chính (Hub)", f"{_player_display_name(hub_player)} ({hub_total})" if hub_player else "—", border=True)
                 k_net4.metric("Cặp phối hợp ăn ý nhất", f"{top_pair_str} ({int(top_edge_row['Số chuyền'])})", border=True)

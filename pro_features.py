@@ -1205,10 +1205,19 @@ def render_attack_momentum_and_defense(match_events: pd.DataFrame, current_match
 
     ht = str(current_match.get("home_team", ""))
     at = str(current_match.get("away_team", ""))
-    mins_num = pd.to_numeric(match_events["minute"], errors="coerce").fillna(0).astype(int)
-    max_m = max(90, min(125, int(mins_num.max()) if not mins_num.empty else 90))
+    df_base = match_events.copy()
+    if "period" in df_base.columns:
+        p_num_b = pd.to_numeric(df_base["period"], errors="coerce")
+        df_base = df_base[p_num_b.isna() | p_num_b.isin([1, 2, 3, 4])]
+    mins_num = pd.to_numeric(df_base["minute"], errors="coerce").fillna(0).astype(int)
+    is_live_in = str(current_match.get("live_state") or "").lower() == "in"
+    live_min_val = int(current_match.get("live_minute") or 0)
+    if is_live_in and live_min_val > 0:
+        max_m = max(1, min(125, live_min_val))
+    else:
+        max_m = max(90, min(125, int(mins_num.max()) if not mins_num.empty else 90))
 
-    df_m = match_events.copy()
+    df_m = df_base.copy()
     df_m["_min"] = mins_num.clip(1, max_m)
     loc_x = pd.to_numeric(df_m["location_x"], errors="coerce").fillna(50.0) if "location_x" in df_m.columns else pd.Series(50.0, index=df_m.index)
     is_shot = (df_m["type_name"] == "Shot").astype(float) if "type_name" in df_m.columns else pd.Series(0.0, index=df_m.index)
@@ -1253,7 +1262,8 @@ def render_attack_momentum_and_defense(match_events: pd.DataFrame, current_match
                     borderpad=3,
                 )
         fig_mom.add_hline(y=0, line_color="rgba(226, 232, 240, 0.45)", line_width=1.2)
-        fig_mom.add_vline(x=45.5, line_dash="dash", line_color="rgba(148, 163, 184, 0.4)", annotation_text="HT 45′", annotation_position="top")
+        if max_m >= 46:
+            fig_mom.add_vline(x=45.5, line_dash="dash", line_color="rgba(148, 163, 184, 0.4)", annotation_text="HT 45′", annotation_position="top")
         if max_m > 95:
             fig_mom.add_vline(x=90.5, line_dash="dash", line_color="rgba(250, 204, 21, 0.4)", annotation_text="FT 90′", annotation_position="top")
 
@@ -1288,8 +1298,8 @@ def render_attack_momentum_and_defense(match_events: pd.DataFrame, current_match
         """), unsafe_allow_html=True)
 
     # --- CHỈ SỐ NGHIÊN CỨU HIỆN ĐẠI (FIELD TILT %, PPDA PRESSING, xG/SHOT, BOX TOUCHES — CHUẨN OPTA/UNDERSTAT/FOTMOB) ---
-    if "location_x" in match_events.columns and "team_name" in match_events.columns:
-        df_adv = match_events.copy()
+    if "location_x" in df_base.columns and "team_name" in df_base.columns:
+        df_adv = df_base.copy()
         df_adv["_lx"] = pd.to_numeric(df_adv["location_x"], errors="coerce")
         df_adv["_ly"] = pd.to_numeric(df_adv["location_y"], errors="coerce") if "location_y" in df_adv.columns else 40.0
         h_ev = df_adv[df_adv["team_name"] == ht]
@@ -1315,13 +1325,30 @@ def render_attack_momentum_and_defense(match_events: pd.DataFrame, current_match
         h_box = int(((h_ev["_lx"] >= 102.0) & (h_ev["_ly"] >= 18.0) & (h_ev["_ly"] <= 62.0)).sum())
         a_box = int(((a_ev["_lx"] >= 102.0) & (a_ev["_ly"] >= 18.0) & (a_ev["_ly"] <= 62.0)).sum())
 
-        # 4. Shot Quality (xG / Shot)
+        # 4. Shot Quality (xG / Shot) — đồng bộ tuyệt đối với canonical source_stats (Header/Tab 2/Tab 3)
+        def _src_num(src_obj, key):
+            if src_obj is None:
+                return None
+            v = src_obj.get(key) if isinstance(src_obj, dict) else (src_obj[key] if hasattr(src_obj, "index") and key in src_obj.index else None)
+            if v is None or pd.isna(v):
+                return None
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                return None
+
         h_sh = h_ev[h_ev["type_name"] == "Shot"] if "type_name" in h_ev.columns else pd.DataFrame()
         a_sh = a_ev[a_ev["type_name"] == "Shot"] if "type_name" in a_ev.columns else pd.DataFrame()
-        h_xg_tot = float(pd.to_numeric(h_sh.get("shot_statsbomb_xg", 0), errors="coerce").fillna(0).sum()) if not h_sh.empty else 0.0
-        a_xg_tot = float(pd.to_numeric(a_sh.get("shot_statsbomb_xg", 0), errors="coerce").fillna(0).sum()) if not a_sh.empty else 0.0
-        h_xg_sh = round(h_xg_tot / max(1, len(h_sh)), 3) if not h_sh.empty else 0.0
-        a_xg_sh = round(a_xg_tot / max(1, len(a_sh)), 3) if not a_sh.empty else 0.0
+        h_xg_tot = _src_num(home_source_stats, "xg")
+        if h_xg_tot is None:
+            h_xg_tot = float(pd.to_numeric(h_sh.get("shot_statsbomb_xg", 0), errors="coerce").fillna(0).sum()) if not h_sh.empty else 0.0
+        a_xg_tot = _src_num(away_source_stats, "xg")
+        if a_xg_tot is None:
+            a_xg_tot = float(pd.to_numeric(a_sh.get("shot_statsbomb_xg", 0), errors="coerce").fillna(0).sum()) if not a_sh.empty else 0.0
+        h_sh_cnt = int(round(_src_num(home_source_stats, "shots") or len(h_sh)))
+        a_sh_cnt = int(round(_src_num(away_source_stats, "shots") or len(a_sh)))
+        h_xg_sh = round(h_xg_tot / h_sh_cnt, 2) if h_sh_cnt > 0 else 0.0
+        a_xg_sh = round(a_xg_tot / a_sh_cnt, 2) if a_sh_cnt > 0 else 0.0
 
         st.markdown("#### 🔬 Chỉ số chiến thuật")
         adv_cols = st.columns(4, gap="small")
@@ -1356,16 +1383,18 @@ def simulate_match_monte_carlo(match_events: pd.DataFrame, home_team: str, away_
 
     h_sh_df = shots[shots["team_name"] == home_team] if (not shots.empty and "team_name" in shots.columns) else pd.DataFrame()
     a_sh_df = shots[shots["team_name"] == away_team] if (not shots.empty and "team_name" in shots.columns) else pd.DataFrame()
-    h_xgs = (
-        pd.to_numeric(h_sh_df["shot_statsbomb_xg"], errors="coerce").fillna(0.08).clip(0.01, 0.96).values
+    h_xgs_raw = (
+        pd.to_numeric(h_sh_df["shot_statsbomb_xg"], errors="coerce").fillna(0.08).values
         if (not h_sh_df.empty and "shot_statsbomb_xg" in h_sh_df.columns)
-        else (np.full(len(h_sh_df), 0.10) if not h_sh_df.empty else np.array([]))
+        else (np.full(len(h_sh_df), 0.08) if not h_sh_df.empty else np.array([]))
     )
-    a_xgs = (
-        pd.to_numeric(a_sh_df["shot_statsbomb_xg"], errors="coerce").fillna(0.08).clip(0.01, 0.96).values
+    a_xgs_raw = (
+        pd.to_numeric(a_sh_df["shot_statsbomb_xg"], errors="coerce").fillna(0.08).values
         if (not a_sh_df.empty and "shot_statsbomb_xg" in a_sh_df.columns)
-        else (np.full(len(a_sh_df), 0.10) if not a_sh_df.empty else np.array([]))
+        else (np.full(len(a_sh_df), 0.08) if not a_sh_df.empty else np.array([]))
     )
+    h_xgs = np.clip(h_xgs_raw, 0.0, 0.99) if len(h_xgs_raw) else h_xgs_raw
+    a_xgs = np.clip(a_xgs_raw, 0.0, 0.99) if len(a_xgs_raw) else a_xgs_raw
 
     rng = np.random.default_rng(2026)
     h_goals_sim = (rng.random((n_sims, len(h_xgs))) < h_xgs).sum(axis=1) if len(h_xgs) > 0 else np.zeros(n_sims, dtype=int)
@@ -1383,8 +1412,8 @@ def simulate_match_monte_carlo(match_events: pd.DataFrame, home_team: str, away_
         "h_win": round(h_win, 1),
         "draw": round(draw, 1),
         "a_win": round(a_win, 1),
-        "h_xg": round(float(h_xgs.sum()), 2) if len(h_xgs) else 0.0,
-        "a_xg": round(float(a_xgs.sum()), 2) if len(a_xgs) else 0.0,
+        "h_xg": round(float(h_xgs_raw.sum()), 2) if len(h_xgs_raw) else 0.0,
+        "a_xg": round(float(a_xgs_raw.sum()), 2) if len(a_xgs_raw) else 0.0,
         "xpts_h": xpts_h,
         "xpts_a": xpts_a,
         "top_scores": top_scores,
@@ -1472,13 +1501,23 @@ def build_live_commentary_feed(match_events: pd.DataFrame, current_match: dict, 
                     "body": f"Trọng tài rút {'thẻ đỏ truất quyền thi đấu' if is_red else 'thẻ vàng cảnh cáo'} đối với {p_card} ({t_card}).",
                 })
 
-    if max_minute >= 45:
+    is_live_in = str(current_match.get("live_state") or "").lower() == "in"
+    is_pre_match = bool(current_match.get("is_upcoming_preview"))
+    eff_max_m = min(max_minute, int(current_match.get("live_minute") or max_minute)) if is_live_in else max_minute
+
+    if not is_pre_match and eff_max_m >= 45:
         items.append({"minute": 45, "type": "whistle", "icon": "⏱️", "color": "#94A3B8", "title": "Khép lại Hiệp 1 (Half-Time)", "body": "Hai đội tạm rời sân nghỉ giữa hiệp để điều chỉnh chiến thuật."})
-    if max_minute >= 90:
+    if not is_live_in and not is_pre_match and eff_max_m >= 90:
         items.append({
             "minute": 90, "type": "whistle", "icon": "🏁", "color": "#00D66C",
             "title": f"Kết thúc thời gian thi đấu: {ht} {current_match.get('home_score')} - {current_match.get('away_score')} {at}",
             "body": "Trận đấu khép lại với những thông số chuyên môn ấn tượng từ cả hai đội.",
+        })
+    elif is_live_in:
+        items.append({
+            "minute": eff_max_m, "type": "whistle", "icon": "🔴", "color": "#EF4444",
+            "title": f"Đang diễn ra ({eff_max_m}′): {ht} {current_match.get('home_score')} - {current_match.get('away_score')} {at}",
+            "body": "Dữ liệu đang được đồng bộ trực tiếp theo thời gian thực từ ESPN.",
         })
 
     items.sort(key=lambda x: x["minute"], reverse=True)
@@ -1491,28 +1530,67 @@ def render_match_ai_timeline_news_tab(match_events: pd.DataFrame, current_match:
     hs = int(current_match.get("home_score", 0) or 0)
     as_ = int(current_match.get("away_score", 0) or 0)
     mid = str(current_match.get("id", ""))
+    is_pre = bool(current_match.get("is_upcoming_preview"))
+    is_live_in = str(current_match.get("live_state") or "").lower() == "in"
+    live_min = int(current_match.get("live_minute") or 0)
+    ai_pre = current_match.get("prematch_ai_summary") or {}
 
-    sim = simulate_match_monte_carlo(match_events, ht, at, n_sims=10000)
+    if is_pre and ai_pre.get("prob_H") is not None:
+        # Đồng bộ 100% với Thẻ Lịch Đấu, Trung Tâm AI & Header (Dixon-Coles + Elo)
+        h_win_p = round(float(ai_pre["prob_H"]), 1)
+        d_p = round(float(ai_pre["prob_D"]), 1)
+        a_win_p = round(max(0.0, 100.0 - h_win_p - d_p), 1)
+        h_xg_p = round(float(ai_pre.get("pred_home_goals") or 1.35), 2)
+        a_xg_p = round(float(ai_pre.get("pred_away_goals") or 1.15), 2)
+        # Tính Top 6 kịch bản tỷ số bằng phân phối Poisson độc lập từ đúng (h_xg_p, a_xg_p)
+        sc_probs = []
+        for hg_i in range(6):
+            ph_i = math.exp(-h_xg_p) * (h_xg_p ** hg_i) / math.factorial(hg_i)
+            for ag_i in range(6):
+                pa_i = math.exp(-a_xg_p) * (a_xg_p ** ag_i) / math.factorial(ag_i)
+                sc_probs.append((f"{hg_i} - {ag_i}", round(ph_i * pa_i * 100.0, 1)))
+        sc_probs.sort(key=lambda x: x[1], reverse=True)
+        sim = {
+            "h_win": h_win_p,
+            "draw": d_p,
+            "a_win": a_win_p,
+            "h_xg": h_xg_p,
+            "a_xg": a_xg_p,
+            "xpts_h": round((h_win_p / 100.0) * 3.0 + (d_p / 100.0), 2),
+            "xpts_a": round((a_win_p / 100.0) * 3.0 + (d_p / 100.0), 2),
+            "top_scores": [{"score": s, "prob": p} for s, p in sc_probs[:6]],
+        }
+    else:
+        sim = simulate_match_monte_carlo(match_events, ht, at, n_sims=10000)
 
-    # AI Post-Match Fairness & Luck Verdict
-    if hs > as_:
+    # AI Verdict (phân biệt rõ Trận sắp đá / Trận đang đá Live / Sau trận)
+    if is_pre:
+        fav_t = ht if sim["h_win"] >= sim["a_win"] else at
+        fav_p = max(sim["h_win"], sim["a_win"])
+        verdict_c = "#38BDF8" if abs(sim["h_win"] - sim["a_win"]) >= 12 else "#FACC15"
+        verdict_txt = (
+            f"🔮 Dự báo trước trận (Dixon-Coles & Elo): {fav_t} nhỉnh hơn ({fav_p:.1f}% cơ hội thắng)"
+            if abs(sim["h_win"] - sim["a_win"]) >= 8
+            else f"🔮 Dự báo trước trận (Dixon-Coles & Elo): Thế trận cân bằng ({ht} {sim['h_win']:.1f}% · Hòa {sim['draw']:.1f}% · {at} {sim['a_win']:.1f}%)"
+        )
+    elif hs > as_:
         win_p = sim["h_win"]
         verdict_c = "#00E676" if win_p >= 50 else ("#FACC15" if win_p >= 30 else "#FF4D6D")
         verdict_txt = (
-            f"✅ Chiến thắng hoàn toàn xứng đáng cho {ht} (Xác suất thắng theo xG: {win_p:.1f}%)"
+            f"✅ {'Ưu thế' if is_live_in else 'Chiến thắng'} hoàn toàn xứng đáng cho {ht} (Xác suất thắng theo xG: {win_p:.1f}%)"
             if win_p >= 50 else (
-                f"⚖️ Chiến thắng sát nút cho {ht} trong thế trận cân bằng (Xác suất xG: {win_p:.1f}%)"
-                if win_p >= 30 else f"⚡ Cú sốc lớn! {ht} thắng ngược thế trận dù chỉ có {win_p:.1f}% xác suất theo xG!"
+                f"⚖️ {ht} đang dẫn sát nút trong thế trận cân bằng (Xác suất xG: {win_p:.1f}%)" if is_live_in else f"⚖️ Chiến thắng sát nút cho {ht} trong thế trận cân bằng (Xác suất xG: {win_p:.1f}%)"
+                if win_p >= 30 else f"⚡ Bất ngờ! {ht} vượt lên dù chỉ có {win_p:.1f}% xác suất theo xG!"
             )
         )
     elif as_ > hs:
         win_p = sim["a_win"]
         verdict_c = "#00E676" if win_p >= 50 else ("#FACC15" if win_p >= 30 else "#FF4D6D")
         verdict_txt = (
-            f"✅ Chiến thắng hoàn toàn xứng đáng cho {at} (Xác suất thắng theo xG: {win_p:.1f}%)"
+            f"✅ {'Ưu thế' if is_live_in else 'Chiến thắng'} hoàn toàn xứng đáng cho {at} (Xác suất thắng theo xG: {win_p:.1f}%)"
             if win_p >= 50 else (
-                f"⚖️ Chiến thắng sát nút cho {at} trong thế trận cân bằng (Xác suất xG: {win_p:.1f}%)"
-                if win_p >= 30 else f"⚡ Cú sốc lớn! {at} thắng ngược thế trận dù chỉ có {win_p:.1f}% xác suất theo xG!"
+                f"⚖️ {at} đang dẫn sát nút trong thế trận cân bằng (Xác suất xG: {win_p:.1f}%)" if is_live_in else f"⚖️ Chiến thắng sát nút cho {at} trong thế trận cân bằng (Xác suất xG: {win_p:.1f}%)"
+                if win_p >= 30 else f"⚡ Bất ngờ! {at} vượt lên dù chỉ có {win_p:.1f}% xác suất theo xG!"
             )
         )
     else:
@@ -1520,15 +1598,27 @@ def render_match_ai_timeline_news_tab(match_events: pd.DataFrame, current_match:
         dom_p = max(sim["h_win"], sim["a_win"])
         verdict_c = "#38BDF8" if dom_p < 55 else "#FACC15"
         verdict_txt = (
-            f"⚖️ Tỷ số hòa phản ánh đúng cục diện cân bằng (xG: {sim['h_xg']} vs {sim['a_xg']})"
-            if dom_p < 55 else f"🎯 {dom_t} kém may mắn khi chỉ hòa dù áp đảo cơ hội (Xác suất thắng theo xG: {dom_p:.1f}%)"
+            f"⚖️ Tỷ số hòa phản ánh đúng cục diện cân bằng (xG: {sim['h_xg']:.2f} vs {sim['a_xg']:.2f})"
+            if dom_p < 55 else f"🎯 {dom_t} tạo nhiều cơ hội hơn dù tỷ số đang hòa (Xác suất thắng theo xG: {dom_p:.1f}%)"
         )
 
-    st.markdown("#### 🤖 AI đánh giá sau trận")
+    sec_ai_hdr = (
+        "#### 🔮 AI dự báo trước trận (Dixon-Coles & Elo)"
+        if is_pre else (
+            f"#### 🔴 AI đánh giá trực tiếp tới phút {live_min}′"
+            if is_live_in and live_min > 0 else "#### 🤖 AI đánh giá sau trận"
+        )
+    )
+    st.markdown(sec_ai_hdr)
     with st.container(border=True):
+        score_tail = (
+            f"xG dự báo: {sim['h_xg']:.2f} vs {sim['a_xg']:.2f}"
+            if is_pre
+            else f"xG: {sim['h_xg']:.2f} vs {sim['a_xg']:.2f} · Thực tế: {hs}-{as_}"
+        )
         st.markdown(compact_html(f"""
         <div style="background:#0E1420;border:1px solid {verdict_c};border-left:4px solid {verdict_c};border-radius:10px;padding:9px 14px;margin-bottom:12px;color:#F8FAFC;font-size:13px;font-weight:800;">
-            {html.escape(verdict_txt)} &nbsp;·&nbsp; <span style="color:#94A3B8;font-weight:700;">xG: {sim['h_xg']} vs {sim['a_xg']} · Thực tế: {hs}-{as_}</span>
+            {html.escape(verdict_txt)} &nbsp;·&nbsp; <span style="color:#94A3B8;font-weight:700;">{score_tail}</span>
         </div>
         """), unsafe_allow_html=True)
         st.markdown(compact_html(f"""
@@ -1609,30 +1699,55 @@ def render_match_ai_timeline_news_tab(match_events: pd.DataFrame, current_match:
             motm = max(all_selectable_players, key=lambda p: p.get("rating", 0)) if all_selectable_players else None
             motm_name = motm["display_name"] if motm else "Ngôi sao trận đấu"
             motm_rat = motm["rating"] if motm else 8.0
-            winner_txt = (
-                f"{ht} giành chiến thắng thuyết phục {hs}-{as_} trước {at}"
-                if hs > as_ else (
-                    f"{at} xuất sắc vượt qua {ht} với tỷ số {as_}-{hs}"
-                    if as_ > hs else f"{ht} và {at} bất phân thắng bại {hs}-{as_} trong màn rượt đuổi kịch tính"
+            if is_pre:
+                badge_lbl = "🔮 Nhận định trước trận"
+                winner_txt = f"Trước giờ bóng lăn: {ht} tiếp đón {at}; tâm điểm chú ý {motm_name}"
+                body_p1 = (
+                    f"Tại <b>{html.escape(str(current_match.get('stadium', '')))}</b>, cuộc đối đầu thuộc <b>{html.escape(str(current_match.get('stage', '')))}</b> "
+                    f"được mô hình AI dự báo đạt mức xG <b>{sim['h_xg']:.2f} – {sim['a_xg']:.2f}</b>."
                 )
-            )
+            elif is_live_in:
+                badge_lbl = f"🔴 Diễn biến trực tiếp ({live_min}′)" if live_min > 0 else "🔴 Diễn biến trực tiếp"
+                winner_txt = (
+                    f"{ht} đang dẫn trước {at} {hs}-{as_}; {motm_name} nổi bật với {motm_rat}★"
+                    if hs > as_ else (
+                        f"{at} đang dẫn trước {ht} {as_}-{hs}; {motm_name} nổi bật với {motm_rat}★"
+                        if as_ > hs else f"{ht} và {at} đang hòa {hs}-{as_}; {motm_name} nổi bật với {motm_rat}★"
+                    )
+                )
+                goals_desc = ", ".join(f"{g.get('player')} ({g.get('minute_display') or g.get('minute')}′)" for g in (current_match.get("goals") or [])) or "chưa có bàn thắng nào được ghi"
+                body_p1 = (
+                    f"Tại <b>{html.escape(str(current_match.get('stadium', '')))}</b>, trận đấu đang diễn ra hấp dẫn với điểm nhấn: {html.escape(goals_desc)}."
+                )
+            else:
+                badge_lbl = "⚡ Tiêu điểm sau trận"
+                winner_txt = (
+                    f"{ht} giành chiến thắng thuyết phục {hs}-{as_} trước {at}; {motm_name} rực sáng với {motm_rat}★"
+                    if hs > as_ else (
+                        f"{at} xuất sắc vượt qua {ht} với tỷ số {as_}-{hs}; {motm_name} rực sáng với {motm_rat}★"
+                        if as_ > hs else f"{ht} và {at} bất phân thắng bại {hs}-{as_}; {motm_name} rực sáng với {motm_rat}★"
+                    )
+                )
+                goals_desc = ", ".join(f"{g.get('player')} ({g.get('minute_display') or g.get('minute')}′)" for g in (current_match.get("goals") or [])) or "hàng thủ hai đội giữ sạch lưới tuyệt đối"
+                body_p1 = (
+                    f"Tại thánh địa <b>{html.escape(str(current_match.get('stadium', '')))}</b>, cuộc đọ sức khuôn khổ <b>{html.escape(str(current_match.get('stage', '')))}</b> đã khép lại với điểm nhấn thuộc về {html.escape(goals_desc)}."
+                )
             xg_story = (
-                f"Xét trên mô hình bàn thắng kỳ vọng (xG), {ht} tạo ra {sim['h_xg']} xG so với {sim['a_xg']} xG của {at}, "
-                f"tương ứng xác suất thắng mô phỏng AI đạt {sim['h_win']}% cho {ht} và {sim['a_win']}% cho {at}."
+                f"Xét trên mô hình bàn thắng kỳ vọng (xG), {ht} đạt {sim['h_xg']:.2f} xG so với {sim['a_xg']:.2f} xG của {at}, "
+                f"tương ứng xác suất thắng AI đạt {sim['h_win']:.1f}% cho {ht}, hòa {sim['draw']:.1f}% và {sim['a_win']:.1f}% cho {at}."
             )
-            goals_desc = ", ".join(f"{g.get('player')} ({g.get('minute_display') or g.get('minute')}′)" for g in (current_match.get("goals") or [])) or "hàng thủ hai đội giữ sạch lưới tuyệt đối"
             st.markdown(compact_html(f"""
             <div style="background:linear-gradient(145deg,#141D2E,#0E1420);border:1px solid #26354D;border-radius:12px;padding:15px;">
-                <span style="background:rgba(56,189,248,0.16);color:#38BDF8;font-size:11px;font-weight:800;padding:3px 9px;border-radius:999px;text-transform:uppercase;">⚡ Tiêu điểm sau trận</span>
-                <h4 style="color:#FFFFFF;margin:10px 0 8px;line-height:1.35;">{html.escape(winner_txt)}; {html.escape(motm_name)} rực sáng với {motm_rat}★</h4>
+                <span style="background:rgba(56,189,248,0.16);color:#38BDF8;font-size:11px;font-weight:800;padding:3px 9px;border-radius:999px;text-transform:uppercase;">{badge_lbl}</span>
+                <h4 style="color:#FFFFFF;margin:10px 0 8px;line-height:1.35;">{html.escape(winner_txt)}</h4>
                 <p style="color:#CBD5E1;font-size:13px;line-height:1.6;margin-bottom:10px;">
-                    Tại thánh địa <b>{html.escape(str(current_match.get('stadium', '')))}</b>, cuộc đọ sức khuôn khổ <b>{html.escape(str(current_match.get('stage', '')))}</b> đã khép lại với điểm nhấn thuộc về {html.escape(goals_desc)}.
+                    {body_p1}
                 </p>
                 <p style="color:#94A3B8;font-size:12.8px;line-height:1.6;margin-bottom:10px;">
                     📊 <b>Góc nhìn Big Data:</b> {html.escape(xg_story)}
                 </p>
                 <div style="border-top:1px solid #1E293B;padding-top:9px;color:#4ADE80;font-size:12.5px;font-weight:700;">
-                    👑 Cầu thủ xuất sắc nhất trận (MOTM): {html.escape(motm_name)} ({motm_rat}★)
+                    👑 {"Cầu thủ đáng xem nhất" if is_pre else "Cầu thủ xuất sắc nhất trận (MOTM)"}: {html.escape(motm_name)} ({motm_rat}★)
                 </div>
             </div>
             """), unsafe_allow_html=True)

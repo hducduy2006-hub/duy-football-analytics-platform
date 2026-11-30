@@ -778,6 +778,81 @@ def _make_event_row(
     return row
 
 
+def _parse_live_clock_minute(status_detail: str, state: str, key_events: list | None = None) -> int:
+    """Extract current elapsed match minute (1..120) so live matches never display future minutes or 90' at 24'."""
+    st = str(state or "").lower()
+    sd = str(status_detail or "").strip().upper()
+    if st == "pre":
+        return 90
+    if st == "post":
+        return 120 if ("AET" in sd or "ET" in sd or "PEN" in sd) else 90
+    if sd in ("HT", "HALF", "HALFTIME"):
+        return 45
+    m_num = re.search(r"(\d+)", sd)
+    if m_num:
+        return max(1, min(125, int(m_num.group(1))))
+    if key_events:
+        mx = 0
+        for ke in key_events:
+            mm, _ = _parse_goal_minute(ke.get("clock"))
+            if mm > mx:
+                mx = mm
+        if mx > 0:
+            return max(1, min(125, mx))
+    return 45
+
+
+def _distribute_exact_xg(n_goals: int, shot_outcomes: list[str], target_xg: float, rng: random.Random) -> tuple[list[float], list[float]]:
+    """Generate per-shot xG values whose rounded sum equals round(target_xg, 2) with 0.00 drift."""
+    n_rem = len(shot_outcomes)
+    n_tot = n_goals + n_rem
+    if n_tot <= 0:
+        return [], []
+    tgt = max(0.0, round(float(target_xg), 2))
+    if tgt <= 0.0:
+        return [0.0] * n_goals, [0.0] * n_rem
+
+    raw_w: list[float] = []
+    for _ in range(n_goals):
+        raw_w.append(rng.uniform(0.28, 0.56))
+    for s_out in shot_outcomes:
+        if s_out == "Saved":
+            raw_w.append(rng.uniform(0.11, 0.24))
+        elif s_out == "Blocked":
+            raw_w.append(rng.uniform(0.04, 0.11))
+        else:
+            raw_w.append(rng.uniform(0.03, 0.13))
+
+    w_sum = sum(raw_w) or 1.0
+    vals = [round(_clamp(tgt * (w / w_sum), 0.01, 0.94), 2) for w in raw_w]
+
+    # Reconcile any rounding/clamping residual exactly onto eligible shots so sum == tgt to 2 decimals
+    diff_cents = int(round((tgt - sum(vals)) * 100))
+    order = sorted(range(n_tot), key=lambda i: vals[i], reverse=(diff_cents < 0))
+    guard = 0
+    while diff_cents != 0 and guard < 400:
+        progressed = False
+        for idx in order:
+            if diff_cents == 0:
+                break
+            cur_c = int(round(vals[idx] * 100))
+            if diff_cents > 0 and cur_c < 95:
+                step = min(diff_cents, 95 - cur_c)
+                vals[idx] = round((cur_c + step) / 100.0, 2)
+                diff_cents -= step
+                progressed = True
+            elif diff_cents < 0 and cur_c > 1:
+                step = min(-diff_cents, cur_c - 1)
+                vals[idx] = round((cur_c - step) / 100.0, 2)
+                diff_cents += step
+                progressed = True
+        if not progressed:
+            break
+        guard += 1
+
+    return vals[:n_goals], vals[n_goals:]
+
+
 def _synthesize_match_events(
     match_id: str,
     home_team: str,
@@ -788,11 +863,14 @@ def _synthesize_match_events(
     goals_list: list,
     details_list: list,
     seed_key: str,
+    max_minute: int = 90,
 ) -> pd.DataFrame:
-    """Deterministically build realistic 34-column match_events matching team stats, lineups, shots & cards."""
+    """Deterministically build 34-column match_events with exact 1-to-1 consistency across shots, xG, passes,
+    key passes, assists, own goals, cards, fouls, saves, substitute scorers, and live clock bounds."""
     seed_int = int(hashlib.md5(seed_key.encode("utf-8")).hexdigest()[:12], 16)
     rng = random.Random(seed_int)
     rows: list[dict] = []
+    max_m = max(1, min(125, int(max_minute or 90)))
 
     details_by_team = {home_team: [], away_team: []}
     for d in (details_list or []):
@@ -810,7 +888,21 @@ def _synthesize_match_events(
         elif tn == away_team:
             goals_by_team[away_team].append(g)
 
+    # Pre-index full rosters for both teams so Own Goals can attribute accurately to the defending player
+    team_rosters_all: dict[str, list[str]] = {}
+    for tn_i in (home_team, away_team):
+        st_i = [p["name"] for p in ((custom_lineups.get(tn_i) or {}).get("players") or []) if isinstance(p, dict) and p.get("name")]
+        sq_i = [p["name"] for p in ((match_squads.get(tn_i) or {}).get("players") or []) if isinstance(p, dict) and p.get("name")]
+        seen_n: set[str] = set()
+        merged_n: list[str] = []
+        for nm in st_i + sq_i:
+            if nm not in seen_n:
+                seen_n.add(nm)
+                merged_n.append(nm)
+        team_rosters_all[tn_i] = merged_n
+
     for team_name in (home_team, away_team):
+        opp_team = away_team if team_name == home_team else home_team
         st_t = stats_dict[team_name]
         starters = list((custom_lineups.get(team_name) or {}).get("players") or [])
         if not starters:
@@ -818,12 +910,50 @@ def _synthesize_match_events(
         sq_players = (match_squads.get(team_name) or {}).get("players") or []
         espn_meta_by_name = {p["name"]: p.get("_espn") for p in sq_players if isinstance(p, dict) and p.get("_espn")}
 
-        player_names = [p["name"] for p in starters]
+        starter_names = [p["name"] for p in starters]
         pos_by_name = {p["name"]: p.get("position", "Center Midfield") for p in starters}
         anchor_by_name = {p["name"]: _anchor_for_pos(p.get("position", ""), idx) for idx, p in enumerate(starters)}
 
-        gk_name = next((n for n in player_names if "goalkeeper" in pos_by_name[n].lower()), player_names[0])
+        # Build substitutions FIRST so entered subs are in the active player pool for goals, assists & cards!
+        sub_out_list = [p for p in sq_players if isinstance(p, dict) and p.get("started") and p.get("left")]
+        sub_in_list = [p for p in sq_players if isinstance(p, dict) and (not p.get("started")) and p.get("entered")]
+        sub_in_min_by_player: dict[str, int] = {}
+        sub_out_min_by_player: dict[str, int] = {}
+        entered_sub_names: list[str] = []
+
+        for i_sub in range(min(len(sub_out_list), len(sub_in_list))):
+            p_out = sub_out_list[i_sub]["name"]
+            p_in = sub_in_list[i_sub]["name"]
+            s_min = min(max_m, max(1, (min(58, max(1, max_m - 12)) + i_sub * 6) if max_m >= 45 else max(1, max_m - 4 + i_sub)))
+            ox, oy = anchor_by_name.get(p_out, (55.0, 40.0))
+            pos_by_name[p_in] = sub_in_list[i_sub].get("position") or pos_by_name.get(p_out, "Center Midfield")
+            anchor_by_name[p_in] = (ox, oy)
+            sub_in_min_by_player[p_in] = s_min
+            sub_out_min_by_player[p_out] = s_min
+            if p_in not in starter_names and p_in not in entered_sub_names:
+                entered_sub_names.append(p_in)
+            rows.append(_make_event_row(
+                match_id, s_min, 0, team_name, p_out, pos_by_name.get(p_out, ""),
+                "Substitution", ox, oy,
+                substitution_replacement_name=p_in, substitution_outcome_name="Tactical",
+            ))
+
+        # Also index any remaining bench names in pos_by_name / anchor_by_name in case ESPN reported a sub goal/card without 'entered' flag
+        for bp in sq_players:
+            if not isinstance(bp, dict) or not bp.get("name"):
+                continue
+            bn = bp["name"]
+            if bn not in pos_by_name:
+                pos_by_name[bn] = bp.get("position") or "Center Midfield"
+            if bn not in anchor_by_name:
+                anchor_by_name[bn] = _anchor_for_pos(pos_by_name[bn], 6)
+
+        player_names = starter_names + entered_sub_names
+        full_squad_names = team_rosters_all.get(team_name) or player_names
+
+        gk_name = next((n for n in starter_names if "goalkeeper" in pos_by_name[n].lower()), starter_names[0])
         outfield = [n for n in player_names if n != gk_name] or player_names
+        starter_outfield = [n for n in starter_names if n != gk_name] or starter_names
 
         # Attackers/midfielders carry higher shot weights
         shot_weights = []
@@ -831,72 +961,141 @@ def _synthesize_match_events(
             espn_p = espn_meta_by_name.get(n) or {}
             base_w = 0.7 if any(k in pos_by_name[n] for k in ("Back", "Defender")) else (1.5 if "Midfield" in pos_by_name[n] else 2.6)
             base_w += float(espn_p.get("shots", 0)) * 2.2
+            if n in entered_sub_names:
+                base_w *= 0.45
             shot_weights.append(max(0.2, base_w))
 
-        # 1. Goals + assisting key passes
-        n_goals = int(st_t.get("goals") or 0)
-        t_goals = list(goals_by_team[team_name])
-        goal_xg_sum = 0.0
-        for g_idx in range(n_goals):
-            g_rec = t_goals[g_idx] if g_idx < len(t_goals) else {}
-            raw_min = str(g_rec.get("minute") or rng.randint(8, 86)).replace("'", "").split("+")[0]
-            g_min = max(1, min(95, int(raw_min) if raw_min.isdigit() else rng.randint(8, 86)))
-            scorer = _match_player_name(g_rec.get("player", ""), player_names) or rng.choices(outfield, weights=shot_weights, k=1)[0]
-            s_xg = round(rng.uniform(0.24, 0.52), 2)
-            goal_xg_sum += s_xg
+        def _player_min_window(pn: str) -> tuple[int, int]:
+            lo = sub_in_min_by_player.get(pn, 1)
+            hi = sub_out_min_by_player.get(pn, max_m)
+            lo = max(1, min(lo, max_m))
+            hi = max(lo, min(hi, max_m))
+            return lo, hi
+
+        # 1. Separate real Shot goals vs Own Goals (never render an Own Goal as a Shot or Assist Pass!)
+        t_goals_all = list(goals_by_team[team_name])
+        t_og_goals = [g for g in t_goals_all if g.get("is_og")]
+        t_reg_goals = [g for g in t_goals_all if not g.get("is_og")]
+        n_total_goals = int(st_t.get("goals") or 0)
+        n_og = len(t_og_goals)
+        n_reg_goals = max(0, n_total_goals - n_og)
+
+        # Emit Own Goal Against events attributed to the defending team (matching StatsBomb & Opta schema!)
+        opp_pool = team_rosters_all.get(opp_team) or []
+        for og_rec in t_og_goals:
+            og_m, _ = _parse_goal_minute(og_rec.get("minute_display") or og_rec.get("minute"))
+            og_m = max(1, min(max_m, og_m if og_m > 0 else rng.randint(1, max_m)))
+            og_p = _match_player_name(og_rec.get("player", ""), opp_pool) or str(og_rec.get("player") or (opp_pool[1] if len(opp_pool) > 1 else "Cầu thủ"))
+            rows.append(_make_event_row(
+                match_id, og_m, rng.randint(5, 55), opp_team, og_p, "Center Back",
+                "Own Goal Against", rng.uniform(5.0, 14.0), rng.uniform(32.0, 48.0),
+            ))
+
+        # 2. Compute exact shot breakdown & exact normalized per-shot xG (0.00 drift vs stats_dict["xg"]!)
+        tot_shots = max(n_reg_goals, int(st_t.get("shots") or 0))
+        on_tgt = min(tot_shots, max(n_reg_goals, int(st_t.get("shots_on_target") or 0)))
+        rem_shots = max(0, tot_shots - n_reg_goals)
+        rem_saved = max(0, on_tgt - n_reg_goals)
+        blk_shots = min(max(0, rem_shots - rem_saved), max(0, int(st_t.get("blocked_shots") or 0)))
+        off_shots = max(0, rem_shots - rem_saved - blk_shots)
+        shot_outcomes = (["Saved"] * rem_saved) + (["Blocked"] * blk_shots) + (["Off T"] * off_shots)
+
+        # Keep stats_dict shot counts 100% locked to exact generated shots
+        st_t["shots"] = tot_shots
+        st_t["shots_on_target"] = on_tgt
+        st_t["blocked_shots"] = blk_shots
+        st_t["shots_off_target"] = off_shots
+        if tot_shots == 0:
+            st_t["xg"] = 0.0
+
+        goal_xgs, rem_xgs = _distribute_exact_xg(n_reg_goals, shot_outcomes, float(st_t.get("xg") or 0.0), rng)
+        st_t["xg"] = round(sum(goal_xgs) + sum(rem_xgs), 2)
+
+        # Emit regular Shot(Goal) rows + genuine assist passes (matching starters AND entered subs!)
+        assist_passes_emitted = 0
+        for g_idx in range(n_reg_goals):
+            g_rec = t_reg_goals[g_idx] if g_idx < len(t_reg_goals) else {}
+            g_min_parsed, _ = _parse_goal_minute(g_rec.get("minute_display") or g_rec.get("minute"))
+            g_min = max(1, min(max_m, g_min_parsed if g_min_parsed > 0 else rng.randint(1, max_m)))
+            scorer = (
+                _match_player_name(g_rec.get("player", ""), player_names)
+                or _match_player_name(g_rec.get("player", ""), full_squad_names)
+                or rng.choices(outfield, weights=shot_weights, k=1)[0]
+            )
+            if scorer not in player_names:
+                player_names.append(scorer)
+            if scorer not in anchor_by_name:
+                anchor_by_name[scorer] = _anchor_for_pos(pos_by_name.get(scorer, "Center Forward"), 9)
+            # Keep sub-in timestamp consistent if a sub scored earlier than default synthetic sub minute
+            if scorer in sub_in_min_by_player and g_min < sub_in_min_by_player[scorer]:
+                sub_in_min_by_player[scorer] = max(1, g_min - 2)
+            # Align canonical scorer name back onto goals_list so Header and Shotmap show the exact same name
+            if g_idx < len(t_reg_goals) and scorer:
+                g_rec["player"] = scorer
+
+            s_xg = goal_xgs[g_idx]
             sx = rng.uniform(103.0, 114.5)
             sy = rng.uniform(31.0, 49.0)
             rows.append(_make_event_row(
-                match_id, g_min, rng.randint(5, 55), team_name, scorer, pos_by_name[scorer],
+                match_id, g_min, rng.randint(5, 55), team_name, scorer, pos_by_name.get(scorer, "Center Forward"),
                 "Shot", sx, sy,
                 shot_outcome_name="Goal", shot_statsbomb_xg=s_xg,
                 shot_type_name="Open Play", shot_body_part_name="Right Foot",
             ))
-            # Assister pass
-            assist_cands = [n for n in outfield if n != scorer] or outfield
-            assister = _match_player_name(g_rec.get("assist", ""), assist_cands) or rng.choice(assist_cands)
-            ax, ay = anchor_by_name[assister]
-            ax0 = _clamp(max(ax, sx - rng.uniform(10.0, 26.0)), 30.0, 114.0)
-            ay0 = _clamp(ay + rng.uniform(-8.0, 8.0), 6.0, 74.0)
-            rows.append(_make_event_row(
-                match_id, g_min, rng.randint(1, 5), team_name, assister, pos_by_name[assister],
-                "Pass", ax0, ay0,
-                pass_recipient_name=scorer, pass_end_location_x=round(sx, 2), pass_end_location_y=round(sy, 2),
-                pass_length=round(math.hypot(sx - ax0, sy - ay0), 1),
-                pass_shot_assist=1, pass_goal_assist=1,
-            ))
 
-        # 2. Remaining shots scaled to hit exact target xG
-        tot_shots = int(st_t.get("shots") or 0)
-        on_tgt = int(st_t.get("shots_on_target") or 0)
-        blk_shots = int(st_t.get("blocked_shots") or 0)
-        rem_shots = max(0, tot_shots - n_goals)
-        rem_saved = max(0, on_tgt - n_goals)
-        rem_blk = min(rem_shots - rem_saved, max(0, blk_shots))
-        shot_outcomes = (["Saved"] * rem_saved) + (["Blocked"] * rem_blk) + (["Off T"] * max(0, rem_shots - rem_saved - rem_blk))
-        target_rem_xg = max(0.0, float(st_t.get("xg") or 0.0) - goal_xg_sum)
-        per_shot_xg = (target_rem_xg / len(shot_outcomes)) if shot_outcomes else 0.0
-        for s_out in shot_outcomes:
+            # Emit assist pass only if there are passes left in team budget & goal wasn't a penalty
+            is_pen_goal = bool(g_rec.get("penalty"))
+            if not is_pen_goal and int(st_t.get("passes") or 0) > assist_passes_emitted:
+                assist_cands = [n for n in outfield if n != scorer] or outfield
+                assister = (
+                    _match_player_name(g_rec.get("assist", ""), player_names)
+                    or _match_player_name(g_rec.get("assist", ""), full_squad_names)
+                    or rng.choice(assist_cands)
+                )
+                if assister == scorer and assist_cands:
+                    assister = rng.choice(assist_cands)
+                if assister not in anchor_by_name:
+                    anchor_by_name[assister] = _anchor_for_pos(pos_by_name.get(assister, "Center Midfield"), 6)
+                ax, ay = anchor_by_name[assister]
+                ax0 = _clamp(max(ax, sx - rng.uniform(10.0, 26.0)), 30.0, 114.0)
+                ay0 = _clamp(ay + rng.uniform(-8.0, 8.0), 6.0, 74.0)
+                rows.append(_make_event_row(
+                    match_id, g_min, rng.randint(1, 5), team_name, assister, pos_by_name.get(assister, "Center Midfield"),
+                    "Pass", ax0, ay0,
+                    pass_recipient_name=scorer, pass_end_location_x=round(sx, 2), pass_end_location_y=round(sy, 2),
+                    pass_length=round(math.hypot(sx - ax0, sy - ay0), 1),
+                    pass_shot_assist=1, pass_goal_assist=1,
+                ))
+                assist_passes_emitted += 1
+
+        # Emit remaining non-goal shots with exact normalized xG
+        for s_out, s_xg in zip(shot_outcomes, rem_xgs):
             shooter = rng.choices(outfield, weights=shot_weights, k=1)[0]
+            lo_m, hi_m = _player_min_window(shooter)
             sx = rng.uniform(92.0, 112.0) if s_out == "Saved" else rng.uniform(86.0, 108.0)
             sy = rng.uniform(22.0, 58.0)
-            s_xg = round(_clamp(per_shot_xg * rng.uniform(0.7, 1.35), 0.02, 0.45), 2)
             rows.append(_make_event_row(
-                match_id, rng.randint(3, 90), rng.randint(0, 59), team_name, shooter, pos_by_name[shooter],
+                match_id, rng.randint(lo_m, hi_m), rng.randint(0, 59), team_name, shooter, pos_by_name.get(shooter, "Center Forward"),
                 "Shot", sx, sy,
                 shot_outcome_name=s_out, shot_statsbomb_xg=s_xg,
                 shot_type_name="Open Play", shot_body_part_name="Right Foot",
             ))
 
-        # 3. Cards (ESPN details first, then player stats/team counts)
+        # 3. Cards (ESPN details matched against starters + subs, exact team card counts)
         y_cards = int(st_t.get("yellow_cards") or 0)
         r_cards = int(st_t.get("red_cards") or 0)
         card_events = [d for d in details_by_team[team_name] if d.get("yellow_card") or d.get("red_card")]
         used_y, used_r = 0, 0
         for cd in card_events:
-            c_min_s = str(cd.get("clock") or "55").replace("'", "").split("+")[0]
-            c_min = max(1, min(94, int(c_min_s) if c_min_s.isdigit() else 55))
-            c_player = _match_player_name(cd.get("player", ""), player_names) or rng.choice(outfield)
+            c_min, _ = _parse_goal_minute(cd.get("clock"))
+            c_min = max(1, min(max_m, c_min if c_min > 0 else rng.randint(1, max_m)))
+            c_player = (
+                _match_player_name(cd.get("player", ""), player_names)
+                or _match_player_name(cd.get("player", ""), full_squad_names)
+                or rng.choice(outfield)
+            )
+            if c_player not in anchor_by_name:
+                anchor_by_name[c_player] = _anchor_for_pos(pos_by_name.get(c_player, "Center Midfield"), 5)
             c_name = "Red Card" if cd.get("red_card") else "Yellow Card"
             if cd.get("red_card"):
                 used_r += 1
@@ -904,47 +1103,43 @@ def _synthesize_match_events(
                 used_y += 1
             cx, cy = anchor_by_name[c_player]
             rows.append(_make_event_row(
-                match_id, c_min, rng.randint(0, 59), team_name, c_player, pos_by_name[c_player],
+                match_id, c_min, rng.randint(0, 59), team_name, c_player, pos_by_name.get(c_player, "Center Midfield"),
                 "Bad Behaviour", cx, cy, card_name=c_name,
             ))
         for _ in range(max(0, y_cards - used_y)):
-            cp = rng.choice(outfield)
+            cp = rng.choice(starter_outfield)
+            lo_m, hi_m = _player_min_window(cp)
             cx, cy = anchor_by_name[cp]
-            rows.append(_make_event_row(match_id, rng.randint(15, 88), 10, team_name, cp, pos_by_name[cp], "Bad Behaviour", cx, cy, card_name="Yellow Card"))
+            rows.append(_make_event_row(match_id, rng.randint(lo_m, hi_m), 10, team_name, cp, pos_by_name.get(cp, ""), "Bad Behaviour", cx, cy, card_name="Yellow Card"))
         for _ in range(max(0, r_cards - used_r)):
-            cp = rng.choice(outfield)
+            cp = rng.choice(starter_outfield)
+            lo_m, hi_m = _player_min_window(cp)
             cx, cy = anchor_by_name[cp]
-            rows.append(_make_event_row(match_id, rng.randint(25, 88), 10, team_name, cp, pos_by_name[cp], "Bad Behaviour", cx, cy, card_name="Red Card"))
+            rows.append(_make_event_row(match_id, rng.randint(lo_m, hi_m), 10, team_name, cp, pos_by_name.get(cp, ""), "Bad Behaviour", cx, cy, card_name="Red Card"))
+        st_t["yellow_cards"] = max(y_cards, used_y)
+        st_t["red_cards"] = max(r_cards, used_r)
 
-        # 4. Substitutions
-        sub_out_list = [p for p in sq_players if isinstance(p, dict) and p.get("started") and p.get("left")]
-        sub_in_list = [p for p in sq_players if isinstance(p, dict) and (not p.get("started")) and p.get("entered")]
-        for i_sub in range(min(len(sub_out_list), len(sub_in_list))):
-            p_out = sub_out_list[i_sub]["name"]
-            p_in = sub_in_list[i_sub]["name"]
-            s_min = 60 + i_sub * 7
-            ox, oy = anchor_by_name.get(p_out, (55.0, 40.0))
-            pos_by_name[p_in] = sub_in_list[i_sub].get("position") or pos_by_name.get(p_out, "Center Midfield")
-            anchor_by_name[p_in] = (ox, oy)
+        # 4. GK saves (exact count matching stats_dict["goalkeeper_saves"])
+        n_saves = max(0, int(st_t.get("goalkeeper_saves") or 0))
+        for _ in range(n_saves):
             rows.append(_make_event_row(
-                match_id, s_min, 0, team_name, p_out, pos_by_name.get(p_out, ""),
-                "Substitution", ox, oy,
-                substitution_replacement_name=p_in, substitution_outcome_name="Tactical",
-            ))
-
-        # 5. GK saves
-        for i_sv in range(int(st_t.get("goalkeeper_saves") or 0)):
-            rows.append(_make_event_row(
-                match_id, rng.randint(5, 89), rng.randint(0, 59), team_name, gk_name, "Goalkeeper",
+                match_id, rng.randint(1, max_m), rng.randint(0, 59), team_name, gk_name, "Goalkeeper",
                 "Goal Keeper", rng.uniform(3.0, 8.0), rng.uniform(33.0, 47.0),
                 gk_type_name="Shot Saved", gk_outcome_name="Saved",
             ))
 
-        # 6. Tactical Passes (capped cleanly for snappy client plotting while keeping faithful totals/links)
-        raw_passes = max(24, min(260, int(st_t.get("passes") or 160)))
-        comp_passes_target = int(st_t.get("passes_completed") or int(raw_passes * 0.8))
-        comp_ratio = max(0.58, min(0.94, comp_passes_target / max(1, int(st_t.get("passes") or raw_passes))))
-        key_p_target = max(1, int(st_t.get("key_passes") or max(2, tot_shots // 2)))
+        # 5. EXACT Tactical Passes (0 drift vs ESPN boxscore / Quick-View / Tab 2 / Tab 5 / Sum of Players!)
+        target_tot_passes = max(assist_passes_emitted, int(st_t.get("passes") or 0))
+        target_comp_passes = min(target_tot_passes, max(assist_passes_emitted, int(st_t.get("passes_completed") or 0)))
+        rem_passes = max(0, target_tot_passes - assist_passes_emitted)
+        rem_comp = max(0, target_comp_passes - assist_passes_emitted)
+        st_t["passes"] = target_tot_passes
+        st_t["passes_completed"] = target_comp_passes
+
+        # Exact key passes (capped at total completed passes so key_passes <= completed_passes always!)
+        key_p_target = min(target_comp_passes, max(assist_passes_emitted, int(st_t.get("key_passes") or 0)))
+        key_p_left = max(0, key_p_target - assist_passes_emitted)
+        st_t["key_passes"] = key_p_target
 
         # Precompute nearest tactical teammates for cohesive realistic passing network links
         neighbors: dict[str, list[str]] = {}
@@ -954,25 +1149,45 @@ def _synthesize_match_events(
                 [p2 for p2 in player_names if p2 != p1],
                 key=lambda p2: math.hypot(anchor_by_name[p2][0] - x1, anchor_by_name[p2][1] - y1),
             )
-            neighbors[p1] = ranked[:4] if ranked else player_names
+            neighbors[p1] = ranked[:4] if ranked else [p1]
 
-        key_p_left = max(0, key_p_target - n_goals)
-        for i_p in range(raw_passes):
-            passer = player_names[i_p % len(player_names)] if i_p < len(player_names) * 2 else rng.choice(player_names)
-            rec = rng.choice(neighbors[passer]) if neighbors[passer] else passer
+        # Build exact completion boolean array (exact count = rem_comp) and exact key-pass indices
+        comp_flags = ([True] * rem_comp) + ([False] * max(0, rem_passes - rem_comp))
+        rng.shuffle(comp_flags)
+
+        # Weighted passer selection (starters play full match; subs share proportional passes)
+        pass_pool = list(player_names)
+        pass_weights = [0.35 if n in entered_sub_names else (0.55 if n == gk_name else 1.0) for n in pass_pool]
+        # Pre-assign passers for all rem_passes so we can place key_p_left on EXACT completed outfield passes
+        chosen_passers: list[str] = []
+        for i_p in range(rem_passes):
+            if i_p < len(starter_names) * 2:
+                chosen_passers.append(starter_names[i_p % len(starter_names)])
+            else:
+                chosen_passers.append(rng.choices(pass_pool, weights=pass_weights, k=1)[0])
+
+        comp_outfield_idxs = [i for i in range(rem_passes) if comp_flags[i] and chosen_passers[i] != gk_name]
+        if len(comp_outfield_idxs) < key_p_left:
+            comp_outfield_idxs = [i for i in range(rem_passes) if comp_flags[i]]
+        kp_idx_set = set(rng.sample(comp_outfield_idxs, min(key_p_left, len(comp_outfield_idxs)))) if key_p_left > 0 else set()
+        # Keep stats_dict["key_passes"] 100% locked to exact emitted key passes
+        st_t["key_passes"] = assist_passes_emitted + len(kp_idx_set)
+
+        for i_p in range(rem_passes):
+            passer = chosen_passers[i_p]
+            is_ok = comp_flags[i_p]
+            rec_cands = neighbors.get(passer) or [p for p in player_names if p != passer] or [passer]
+            rec = rng.choice(rec_cands)
             x1, y1 = anchor_by_name[passer]
             x2, y2 = anchor_by_name[rec]
             sx = _clamp(x1 + rng.uniform(-9.0, 9.0), 4.0, 114.0)
             sy = _clamp(y1 + rng.uniform(-8.0, 8.0), 4.0, 76.0)
             ex = _clamp(x2 + rng.uniform(-7.0, 7.0), 5.0, 116.0)
             ey = _clamp(y2 + rng.uniform(-7.0, 7.0), 4.0, 76.0)
-            is_ok = rng.random() < comp_ratio
             p_len = round(math.hypot(ex - sx, ey - sy), 1)
-            is_kp = 1 if (is_ok and key_p_left > 0 and passer in outfield and i_p % 7 == 0) else 0
-            if is_kp:
-                key_p_left -= 1
+            lo_m, hi_m = _player_min_window(passer)
             rows.append(_make_event_row(
-                match_id, rng.randint(1, 90), rng.randint(0, 59), team_name, passer, pos_by_name.get(passer, ""),
+                match_id, rng.randint(lo_m, hi_m), rng.randint(0, 59), team_name, passer, pos_by_name.get(passer, ""),
                 "Pass", sx, sy,
                 pass_recipient_name=rec if is_ok else "",
                 pass_outcome_name="" if is_ok else "Incomplete",
@@ -982,23 +1197,27 @@ def _synthesize_match_events(
                 pass_cross=1 if (abs(sy - 40.0) > 22.0 and ex > 94.0 and rng.random() < 0.35) else 0,
                 pass_through_ball=1 if (ex - sx > 16.0 and rng.random() < 0.15) else 0,
                 pass_switch=1 if abs(ey - sy) >= 32.0 else 0,
-                pass_shot_assist=is_kp,
+                pass_shot_assist=1 if i_p in kp_idx_set else 0,
             ))
 
-        # 7. Defensive, Dribble & Foul events across outfielders so ratings & heatmaps are complete
-        for f_idx in range(max(2, min(18, int(st_t.get("fouls") or 8)))):
+        # 6. EXACT Fouls & Defensive/Dribble events (within live clock window!)
+        n_fouls = max(0, int(st_t.get("fouls") or 0))
+        for _ in range(n_fouls):
             fp = rng.choice(outfield)
+            lo_m, hi_m = _player_min_window(fp)
             fx, fy = anchor_by_name[fp]
             rows.append(_make_event_row(
-                match_id, rng.randint(2, 90), rng.randint(0, 59), team_name, fp, pos_by_name[fp],
+                match_id, rng.randint(lo_m, hi_m), rng.randint(0, 59), team_name, fp, pos_by_name.get(fp, ""),
                 "Foul Committed", fx + rng.uniform(-6, 6), fy + rng.uniform(-6, 6),
             ))
-        for _ in range(max(12, len(outfield) * 3)):
+        n_def_ev = max(8, int(round(len(outfield) * 3 * (max_m / 90.0))))
+        for _ in range(n_def_ev):
             ap = rng.choice(outfield)
+            lo_m, hi_m = _player_min_window(ap)
             ax, ay = anchor_by_name[ap]
             etype = rng.choice(("Dribble", "Interception", "Ball Recovery", "Clearance", "Duel"))
             rows.append(_make_event_row(
-                match_id, rng.randint(1, 90), rng.randint(0, 59), team_name, ap, pos_by_name[ap],
+                match_id, rng.randint(lo_m, hi_m), rng.randint(0, 59), team_name, ap, pos_by_name.get(ap, ""),
                 etype, ax + rng.uniform(-11, 11), ay + rng.uniform(-9, 9),
                 dribble_outcome_name="Complete" if (etype == "Dribble" and rng.random() < 0.65) else ("Incomplete" if etype == "Dribble" else ""),
             ))
@@ -1163,51 +1382,7 @@ def _build_full_match_center_bundle_uncached(fixture: dict, sample_dir: str, for
 
         stat_map = {k: (h_s, a_s, h_n, a_n) for k, _lbl, h_s, a_s, h_n, a_n in (summ.get("stats") or [])}
 
-        def _team_bs(is_h: bool, goals_cnt: int) -> dict:
-            idx_s = 0 if is_h else 1
-            num_idx = 2 if is_h else 3
-            poss = float(stat_map["possessionPct"][num_idx]) if "possessionPct" in stat_map else 50.0
-            shots = int(round(stat_map["totalShots"][num_idx])) if "totalShots" in stat_map else max(goals_cnt + 2, 5)
-            on_tgt = int(round(stat_map["shotsOnTarget"][num_idx])) if "shotsOnTarget" in stat_map else max(goals_cnt, int(round(shots * 0.36)))
-            on_tgt = max(goals_cnt, on_tgt)
-            rem_s = max(0, shots - on_tgt)
-            blk = rem_s // 3
-            off_tgt = max(0, rem_s - blk)
-            if "accuratePasses" in stat_map:
-                raw_str = stat_map["accuratePasses"][idx_s]
-                p_comp = int(round(stat_map["accuratePasses"][num_idx]))
-                p_tot = _parse_stat_int(raw_str.split("/")[1].split()[0], p_comp) if "/" in raw_str else max(p_comp, int(round(p_comp / 0.82)))
-            else:
-                p_tot = int(round(120 + poss * 3.5))
-                p_comp = int(round(p_tot * 0.80))
-            saves = int(round(stat_map["saves"][num_idx])) if "saves" in stat_map else 2
-            corners = int(round(stat_map["wonCorners"][num_idx])) if "wonCorners" in stat_map else max(1, shots // 3)
-            fouls = int(round(stat_map["foulsCommitted"][num_idx])) if "foulsCommitted" in stat_map else 8
-            yc = int(round(stat_map["yellowCards"][num_idx])) if "yellowCards" in stat_map else 1
-            rc = int(round(stat_map["redCards"][num_idx])) if "redCards" in stat_map else 0
-            xg = round(goals_cnt * 0.36 + on_tgt * 0.14 + max(0, shots - on_tgt) * 0.045, 2) if (shots > 0 or goals_cnt > 0) else 0.0
-            return {
-                "possession_seconds": round(poss * 30.0, 1),
-                "possession_pct": round(poss, 1),
-                "shots": shots,
-                "shots_on_target": on_tgt,
-                "shots_off_target": off_tgt,
-                "blocked_shots": blk,
-                "xg": xg,
-                "key_passes": max(goals_cnt + 1, int(round(shots * 0.65))),
-                "goalkeeper_saves": saves,
-                "corners": corners,
-                "fouls": fouls,
-                "free_kicks": max(2, fouls + 1),
-                "yellow_cards": yc,
-                "red_cards": rc,
-                "goals": goals_cnt,
-                "passes": max(1, p_tot),
-                "passes_completed": min(p_comp, max(1, p_tot)),
-            }
-
-        stats_dict = {ht: _team_bs(True, hs), at: _team_bs(False, as_)}
-
+        # Parse goals & details FIRST so Own Goals and live minute are known before computing team boxscore stats!
         goals_list = []
         details_norm = []
         h_id, a_id = str(h_info.get("id") or ""), str(a_info.get("id") or "")
@@ -1226,18 +1401,90 @@ def _build_full_match_center_bundle_uncached(fixture: dict, sample_dir: str, for
                     "minute_display": g_min_disp,
                     "team": t_label,
                     "is_og": bool(d.get("own_goal")),
+                    "penalty": bool(d.get("penalty")),
                 })
+
+        h_og_cnt = sum(1 for g in goals_list if g.get("team") == ht and g.get("is_og"))
+        a_og_cnt = sum(1 for g in goals_list if g.get("team") == at and g.get("is_og"))
+        st_det = str(summ.get("status_detail") or fixture.get("status_detail") or ("LIVE" if s_state == "in" else "FT"))
+        live_min = _parse_live_clock_minute(st_det, s_state, summ.get("key_events") or [])
+
+        def _team_bs(is_h: bool, goals_cnt: int, og_cnt: int) -> dict:
+            idx_s = 0 if is_h else 1
+            num_idx = 2 if is_h else 3
+            non_og = max(0, goals_cnt - og_cnt)
+            poss = float(stat_map["possessionPct"][num_idx]) if "possessionPct" in stat_map else 50.0
+            shots = (
+                max(non_og, int(round(stat_map["totalShots"][num_idx])))
+                if "totalShots" in stat_map
+                else max(non_og + (2 if s_state == "post" else 0), 5 if s_state == "post" else non_og)
+            )
+            on_tgt = (
+                int(round(stat_map["shotsOnTarget"][num_idx]))
+                if "shotsOnTarget" in stat_map
+                else max(non_og, int(round(shots * 0.36)))
+            )
+            on_tgt = min(shots, max(non_og, on_tgt))
+            rem_s = max(0, shots - on_tgt)
+            blk = rem_s // 3
+            off_tgt = max(0, rem_s - blk)
+            if "accuratePasses" in stat_map:
+                raw_str = stat_map["accuratePasses"][idx_s]
+                p_comp = max(0, int(round(stat_map["accuratePasses"][num_idx])))
+                p_tot = _parse_stat_int(raw_str.split("/")[1].split()[0], p_comp) if "/" in raw_str else max(p_comp, int(round(p_comp / 0.82)))
+                p_tot = max(p_comp, p_tot)
+            else:
+                scale_m = max(0.12, min(1.0, live_min / 90.0))
+                p_tot = max(12, int(round((120 + poss * 3.5) * scale_m)))
+                p_comp = int(round(p_tot * 0.80))
+            saves = int(round(stat_map["saves"][num_idx])) if "saves" in stat_map else None
+            corners = int(round(stat_map["wonCorners"][num_idx])) if "wonCorners" in stat_map else max(0, shots // 3)
+            fouls = int(round(stat_map["foulsCommitted"][num_idx])) if "foulsCommitted" in stat_map else max(1, int(round(8 * live_min / 90.0)))
+            yc = int(round(stat_map["yellowCards"][num_idx])) if "yellowCards" in stat_map else 0
+            rc = int(round(stat_map["redCards"][num_idx])) if "redCards" in stat_map else 0
+            xg = round(non_og * 0.36 + on_tgt * 0.14 + max(0, shots - on_tgt) * 0.045, 2) if shots > 0 else 0.0
+            kp_est = min(max(0, p_comp), max(non_og, int(round(shots * 0.65)))) if shots > 0 else 0
+            return {
+                "possession_seconds": round(poss * 30.0, 1),
+                "possession_pct": round(poss, 1),
+                "shots": shots,
+                "shots_on_target": on_tgt,
+                "shots_off_target": off_tgt,
+                "blocked_shots": blk,
+                "xg": xg,
+                "key_passes": kp_est,
+                "goalkeeper_saves": saves,
+                "corners": corners,
+                "fouls": fouls,
+                "free_kicks": max(0, fouls + (1 if fouls > 0 else 0)),
+                "yellow_cards": yc,
+                "red_cards": rc,
+                "goals": goals_cnt,
+                "passes": max(1, p_tot),
+                "passes_completed": min(p_comp, max(1, p_tot)),
+            }
+
+        h_bs = _team_bs(True, hs, h_og_cnt)
+        a_bs = _team_bs(False, as_, a_og_cnt)
+        # Ensure possession sums strictly to 100.0% and missing saves match opp_on_target - opp_non_og_goals
+        h_bs["possession_pct"] = round(h_bs["possession_pct"], 1)
+        a_bs["possession_pct"] = round(100.0 - h_bs["possession_pct"], 1)
+        if h_bs["goalkeeper_saves"] is None:
+            h_bs["goalkeeper_saves"] = max(0, a_bs["shots_on_target"] - max(0, as_ - a_og_cnt))
+        if a_bs["goalkeeper_saves"] is None:
+            a_bs["goalkeeper_saves"] = max(0, h_bs["shots_on_target"] - max(0, hs - h_og_cnt))
+        stats_dict = {ht: h_bs, at: a_bs}
 
         mid_str = f"daily_espn_{eid}"
         seed_s = f"{eid}:{hs}:{as_}:{stats_dict[ht]['shots']}:{stats_dict[at]['shots']}"
         events_df = _synthesize_match_events(
-            mid_str, ht, at, custom_lineups, match_squads, stats_dict, goals_list, details_norm, seed_s
+            mid_str, ht, at, custom_lineups, match_squads, stats_dict, goals_list, details_norm, seed_s,
+            max_minute=live_min,
         )
 
         gi = summ.get("game_info") or {}
         bcasts = gi.get("broadcasts") or []
         officials = gi.get("officials") or []
-        st_det = str(summ.get("status_detail") or fixture.get("status_detail") or ("LIVE" if s_state == "in" else "FT"))
         current_match = {
             "id": mid_str,
             "stage": "Trực tiếp ESPN" if s_state == "in" else "ESPN Match Summary",
@@ -1253,6 +1500,7 @@ def _build_full_match_center_bundle_uncached(fixture: dict, sample_dir: str, for
             "referee": ", ".join(officials[:2]) if officials else "Trọng tài FIFA / Liên đoàn",
             "goals": goals_list,
             "live_state": s_state,
+            "live_minute": live_min,
             "live_status_badge": f"🔴 TRỰC TIẾP · {st_det}" if s_state == "in" else f"HẾT GIỜ · {st_det}",
             "is_upcoming_preview": False,
             "fetched_vn": summ.get("fetched_vn") or "",
@@ -1312,16 +1560,14 @@ def _build_full_match_center_bundle_uncached(fixture: dict, sample_dir: str, for
         h_xg = round(_safe_float(fixture.get("hist_home_xg"), max(0.35, hs * 0.85 + 0.35)), 2)
         a_xg = round(_safe_float(fixture.get("hist_away_xg"), max(0.35, as_ * 0.85 + 0.35)), 2)
 
-    def _proj_stats(team_xg: float, opp_xg: float, poss: float, goals_cnt: int) -> dict:
+    def _proj_stats(team_xg: float, poss: float, goals_cnt: int) -> dict:
         shots = int(round(max(goals_cnt + 4, 7 + team_xg * 4.4)))
-        on_tgt = int(round(max(goals_cnt, shots * 0.36)))
-        blk = max(1, shots // 4)
+        on_tgt = min(shots, int(round(max(goals_cnt, shots * 0.36))))
+        blk = min(max(0, shots - on_tgt), max(1, shots // 4))
         off_tgt = max(0, shots - on_tgt - blk)
         p_tot = int(round(250 + poss * 5.4))
         acc_rate = _clamp(0.76 + (poss - 40.0) * 0.0022, 0.74, 0.88)
         p_comp = int(round(p_tot * acc_rate))
-        opp_on = max(2, int(round((7 + opp_xg * 4.4) * 0.36)))
-        saves = max(1, opp_on - (goals_cnt if not is_pre else 0) + int(round(opp_xg * 0.5)))
         return {
             "possession_seconds": round(poss * 30.0, 1),
             "possession_pct": poss,
@@ -1330,8 +1576,8 @@ def _build_full_match_center_bundle_uncached(fixture: dict, sample_dir: str, for
             "shots_off_target": off_tgt,
             "blocked_shots": blk,
             "xg": team_xg,
-            "key_passes": max(goals_cnt + 3, int(round(shots * 0.65))),
-            "goalkeeper_saves": max(1, saves),
+            "key_passes": min(p_comp, max(goals_cnt + 3, int(round(shots * 0.65)))),
+            "goalkeeper_saves": 0,
             "corners": int(round(max(2, shots * 0.38))),
             "fouls": 11 if poss < 50 else 10,
             "free_kicks": 12,
@@ -1342,10 +1588,12 @@ def _build_full_match_center_bundle_uncached(fixture: dict, sample_dir: str, for
             "passes_completed": p_comp,
         }
 
-    stats_dict = {
-        ht: _proj_stats(h_xg, a_xg, h_poss, hs),
-        at: _proj_stats(a_xg, h_xg, a_poss, as_),
-    }
+    h_proj = _proj_stats(h_xg, h_poss, hs)
+    a_proj = _proj_stats(a_xg, a_poss, as_)
+    # Exact physics: GK saves == opponent shots on target minus opponent goals scored!
+    h_proj["goalkeeper_saves"] = max(0, a_proj["shots_on_target"] - (0 if is_pre else as_))
+    a_proj["goalkeeper_saves"] = max(0, h_proj["shots_on_target"] - (0 if is_pre else hs))
+    stats_dict = {ht: h_proj, at: a_proj}
 
     seed_prefix = f"{'pre' if is_pre else 'post'}:{ht}:{at}:{vn_d}"
     h_hash = hashlib.md5(seed_prefix.encode("utf-8")).hexdigest()[:10]
