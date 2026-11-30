@@ -123,8 +123,31 @@ def _safe_extract_tar_gz(archive_path: Path, dest_dir: Path) -> None:
                         out_f.write(buf)
 
 
+def _persist_parquet_path(rel_norm: str) -> Path | None:
+    persist_root = str(os.environ.get("NCKH_PERSIST_CACHE_DIR") or "").strip()
+    if not persist_root:
+        return None
+    return Path(persist_root) / "parquets" / rel_norm
+
+
+def _link_or_copy(src: Path, dest: Path) -> bool:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if dest.is_symlink() or dest.exists():
+            dest.unlink()
+        os.symlink(str(src), str(dest))
+        return True
+    except OSError:
+        try:
+            import shutil
+            shutil.copy2(str(src), str(dest))
+            return True
+        except OSError:
+            return False
+
+
 def ensure_sample_file(rel_path: str, timeout: int = 120) -> str:
-    """Ensure ``sample_data/<rel_path>`` exists locally, downloading from HF if missing."""
+    """Ensure ``sample_data/<rel_path>`` exists locally, reusing persistent Azure cache or downloading on-demand."""
     rel_norm = _normalize_rel_path(rel_path)
     if not rel_norm:
         return str(SAMPLE_DIR)
@@ -144,9 +167,22 @@ def ensure_sample_file(rel_path: str, timeout: int = 120) -> str:
         except OSError:
             pass
 
+        persist_target = _persist_parquet_path(rel_norm)
+        if persist_target is not None:
+            try:
+                if persist_target.is_file() and persist_target.stat().st_size > 0:
+                    if _link_or_copy(persist_target, target):
+                        return str(target)
+            except OSError:
+                pass
+
         encoded_rel = urllib.parse.quote(rel_norm, safe="/")
         url = f"{HF_BASE_URL}/{encoded_rel}"
-        _atomic_download(url, target, timeout=timeout)
+        if persist_target is not None:
+            if _atomic_download(url, persist_target, timeout=timeout):
+                _link_or_copy(persist_target, target)
+        else:
+            _atomic_download(url, target, timeout=timeout)
 
     return str(target)
 
@@ -182,56 +218,52 @@ def ensure_statsbomb_bundle(timeout: int = 120) -> bool:
                 pass
 
 
-def _prewarm_parquets_worker(rel_paths: tuple[str, ...]) -> None:
-    for rel in rel_paths:
-        try:
-            ensure_sample_file(rel, timeout=180)
-        except Exception:
-            pass
+def _warmup_statsbomb_bundle_worker() -> None:
+    try:
+        ensure_statsbomb_bundle(timeout=180)
+    except Exception:
+        pass
 
 
 def bootstrap_cloud_data_once() -> dict:
-    """Fast-path check locally; cold-start bundle sync + background pre-warmer in cloud."""
+    """Fast non-blocking boot: reuse persistent Azure cache; download historical Parquets strictly on-demand."""
     global _PREWARM_STARTED
+
+    # Instantly re-link any already-persisted Parquets from Azure /home/data cache (zero download, <1ms)
+    persist_root = str(os.environ.get("NCKH_PERSIST_CACHE_DIR") or "").strip()
+    if persist_root:
+        for rel in MANAGED_PARQUET_FILES:
+            target = SAMPLE_DIR / rel
+            p_src = Path(persist_root) / "parquets" / rel
+            try:
+                if not (target.is_file() and target.stat().st_size > 0) and p_src.is_file() and p_src.stat().st_size > 0:
+                    _link_or_copy(p_src, target)
+            except OSError:
+                pass
 
     bundle_ready = (
         _count_files(SAMPLE_DIR / "events") >= 100
         and _count_files(SAMPLE_DIR / "lineups") >= 100
     )
-    missing_parquets = [
-        rel
-        for rel in MANAGED_PARQUET_FILES
-        if not ((SAMPLE_DIR / rel).is_file() and (SAMPLE_DIR / rel).stat().st_size > 0)
-    ]
+    if bundle_ready:
+        return {"mode": "ready_fast", "bundle_ready": True, "on_demand_parquets": True}
 
-    if bundle_ready and not missing_parquets:
-        return {"mode": "local_complete", "missing_parquets": 0}
-
-    if not bundle_ready:
-        ensure_statsbomb_bundle(timeout=180)
-
-    wc18_rel = "pro_analytics/wc2018_events.parquet"
-    if wc18_rel in missing_parquets:
-        ensure_sample_file(wc18_rel, timeout=120)
-
-    remaining = tuple(rel for rel in missing_parquets if rel != wc18_rel)
-    prewarmer_launched = False
-    if remaining:
-        with _PREWARM_GUARD:
-            if not _PREWARM_STARTED:
-                _PREWARM_STARTED = True
-                t = threading.Thread(
-                    target=_prewarm_parquets_worker,
-                    args=(remaining,),
-                    name="CloudParquetPrewarmer",
-                    daemon=True,
-                )
-                t.start()
-                prewarmer_launched = True
+    # First-ever cold boot on a fresh volume: extract StatsBomb bundle in background so UI never stalls
+    bg_launched = False
+    with _PREWARM_GUARD:
+        if not _PREWARM_STARTED:
+            _PREWARM_STARTED = True
+            t = threading.Thread(
+                target=_warmup_statsbomb_bundle_worker,
+                name="CloudStatsBombBundleWarmup",
+                daemon=True,
+            )
+            t.start()
+            bg_launched = True
 
     return {
-        "mode": "cloud_synced",
-        "bundle_ready": _count_files(SAMPLE_DIR / "events") >= 100,
-        "queued_parquets": len(remaining),
-        "prewarmer_launched": prewarmer_launched,
+        "mode": "cloud_lazy",
+        "bundle_ready": False,
+        "bundle_bg_launched": bg_launched,
+        "on_demand_parquets": True,
     }

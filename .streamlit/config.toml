@@ -25,6 +25,8 @@ fileWatcherType = "auto"
 maxUploadSize = 15
 maxMessageSize = 50
 enableXsrfProtection = true
+# Phục vụ ảnh avatar WebP qua HTTP tĩnh (browser cache, giảm 80% payload WebSocket)
+enableStaticServing = true
 # Nén WebSocket giảm 70-85% băng thông qua Cloudflare Tunnel & mạng 4G
 enableWebsocketCompression = true
 # Giữ kết nối WebSocket ổn định xuyên qua Cloudflare Tunnel (không bị rớt phiên)

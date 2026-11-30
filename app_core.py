@@ -54,7 +54,7 @@ from daily_match_center_bridge import (
 from entity_explorer import render_entity_explorer_workspace
 from team_logos_store import get_team_logo_url
 from player_avatar_store import (
-    get_player_avatar_b64,
+    get_player_avatar_url,
     make_broadcast_bust_svg,
     prefetch_match_avatars,
     prefetch_match_avatars_async,
@@ -384,8 +384,8 @@ _APP_GLOBAL_CSS = _minify_css("""
         box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55), inset 0 -1px 0 rgba(56, 189, 248, 0.14) !important;
     }
     @media (max-width: 1560px) {
-        [data-testid="stAppViewContainer"]:has([data-testid="stExpandSidebarButton"]) [class*="st-key-sticky_top_nav"],
-        [data-testid="stAppViewContainer"]:has([data-testid="collapsedControl"]) [class*="st-key-sticky_top_nav"] {
+        [data-testid="stSidebar"][aria-expanded="false"] ~ * [class*="st-key-sticky_top_nav"],
+        [data-testid="stSidebar"][aria-expanded="false"] ~ [data-testid="stMain"] [class*="st-key-sticky_top_nav"] {
             padding-left: 44px !important;
         }
     }
@@ -1369,8 +1369,8 @@ def get_player_avatar(p_name, is_home, team_name="", allow_network=False):
     if not p_name:
         p_name = "Unknown"
 
-    # Priority 1-4: Instant local/cached circular WebP (network prefetch is batched in parallel!)
-    real_uri = get_player_avatar_b64(p_name, team_name=team_name, allow_network=allow_network)
+    # Priority 1-4: Instant static HTTP URL (or base64 fallback) for cached circular WebP
+    real_uri = get_player_avatar_url(p_name, team_name=team_name, allow_network=allow_network)
     if real_uri:
         return real_uri
 
@@ -3259,7 +3259,7 @@ def load_match_stats_csv():
 match_stats_df = load_match_stats_csv()
 
 # Xây dựng danh mục giải đấu phong cách SofaScore (Popular Competitions)
-@st.cache_data(show_spinner=False, ttl=30)
+@st.cache_data(show_spinner=False, ttl=300)
 def _catalog_dir_signature():
     entries = []
     try:
@@ -3280,12 +3280,12 @@ def _catalog_dir_signature():
         ec_p = os.path.join(SAMPLE_DIR, "pro_analytics", "espn_live_cache.json")
         if os.path.isfile(ec_p):
             entries.append(("pro_analytics/espn_live_cache.json", int(os.path.getmtime(ec_p))))
-        entries.append(("espn_sync_bucket", int(time.time() // 180)))
+        entries.append(("espn_sync_bucket", int(time.time() // 1800)))
     except OSError:
         pass
     return tuple(entries)
 
-@st.cache_resource(show_spinner=False)
+@st.cache_resource(show_spinner=False, max_entries=1)
 def _build_sofascore_catalog_cached(sig):
     catalog = {
         "🏆 FIFA World Cup": [
@@ -3395,13 +3395,33 @@ def _build_sofascore_catalog_cached(sig):
                 for m in m_list
                 if m.get("statsbomb_match_id")
             }
+            _ev_dir = os.path.join(SAMPLE_DIR, "events")
+            try:
+                _ev_files = set(os.listdir(_ev_dir)) if os.path.isdir(_ev_dir) else set()
+            except OSError:
+                _ev_files = set()
             for item in (_manifest.get("matches") or []):
                 sb_id = str(item.get("statsbomb_match_id") or "")
                 if sb_id and sb_id in existing_sb_ids:
                     continue
-                ev_full = _resolve_json_path(os.path.join(SAMPLE_DIR, item.get("rel_path", "")))
-                if not ev_full:
+                rel_p = str(item.get("rel_path") or "").replace("\\", "/")
+                if not rel_p:
                     continue
+                if rel_p.startswith("events/"):
+                    fname = rel_p[7:]
+                    if _ev_files:
+                        if fname in _ev_files:
+                            ev_full = os.path.join(_ev_dir, fname)
+                        elif (fname + ".gz") in _ev_files:
+                            ev_full = os.path.join(_ev_dir, fname + ".gz")
+                        else:
+                            continue
+                    else:
+                        ev_full = os.path.join(_ev_dir, fname)
+                else:
+                    ev_full = _resolve_json_path(os.path.join(SAMPLE_DIR, rel_p))
+                    if not ev_full:
+                        continue
                 cat_name = item.get("category") or "📁 Trận đấu mới nạp (Custom Ingested)"
                 rec = dict(item)
                 rec["path"] = ev_full
@@ -3989,7 +4009,7 @@ def _compute_match_lineups_cached(
     prefetch_match_avatars(
         [(str(p), home_team) for p in h_players[:11]] + [(str(p), away_team) for p in a_players[:11]],
         max_workers=16,
-        max_wait_s=1.2,
+        max_wait_s=0.6,
     )
     _extra_sub_pairs = [(str(p), home_team) for p in h_players[11:]] + [(str(p), away_team) for p in a_players[11:]]
     if _extra_sub_pairs:
@@ -4381,6 +4401,13 @@ def run_app():
 
     elif src_type == "json_file":
         fpath = _resolve_json_path(selected_match_meta.get("path"))
+        if not fpath:
+            try:
+                from cloud_data_bootstrap import ensure_statsbomb_bundle
+                ensure_statsbomb_bundle(timeout=120)
+                fpath = _resolve_json_path(selected_match_meta.get("path"))
+            except Exception:
+                pass
         mtime = int(os.path.getmtime(fpath)) if fpath else 0
         parsed = _load_statsbomb_json_match_cached(fpath, mtime, selected_match_meta.get("id"))
         match_events = parsed['events_df']
@@ -5048,9 +5075,13 @@ def run_app():
             )
 
             p_to_render = next((p for p in all_selectable_players if p['name'] == chosen_name), active_player)
-            p_events_sel = match_events[match_events['player_name'] == p_to_render['name']] if 'player_name' in match_events.columns else pd.DataFrame()
 
-            render_sofascore_player_panel(p_to_render, p_events_sel, current_match, max_rating=max_rating, match_events=match_events)
+            @st.fragment
+            def _render_player_panel_isolated():
+                p_events_sel = match_events[match_events['player_name'] == p_to_render['name']] if 'player_name' in match_events.columns else pd.DataFrame()
+                render_sofascore_player_panel(p_to_render, p_events_sel, current_match, max_rating=max_rating, match_events=match_events)
+
+            _render_player_panel_isolated()
 
     def _render_subs_and_bench_section():
         st.markdown('<div style="margin: 14px 0 8px; border-top: 1px solid #1E293B;"></div>', unsafe_allow_html=True)

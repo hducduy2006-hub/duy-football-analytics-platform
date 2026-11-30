@@ -1909,78 +1909,77 @@ def _render_match_row_card(m: dict, now_ts: float, btn_key: str, show_date_badge
     cur_viewer = st.session_state.get("daily_live_viewer_event") or {}
     is_viewing = bool(eid and str(cur_viewer.get("event_id") or "") == eid)
 
-    col_ratios = [3.95, 1.95]
-
-    col_card, col_act = st.columns(col_ratios, gap="small", vertical_alignment="center")
-    with col_card:
-        st.markdown(compact_html(f"""
-        <div class="dm-card dm-clickable" role="button" tabindex="0" title="Bấm trực tiếp vào trận đấu để xem chi tiết đầy đủ 6 tab thông số" style="border:{card_border};">
-            <div class="dm-time">
-                <span class="dm-time-pill" style="{pill_style}">{time_top}</span>
-                <span class="dm-time-sub">{html.escape(time_sub)}</span>
-            </div>
-            <div class="dm-match">
-                <div class="dm-team home">
-                    <span class="dm-team-txt">{html.escape(ht)}</span>
-                    {h_badge}
-                </div>
-                {center_html}
-                <div class="dm-team away">
-                    {a_badge}
-                    <span class="dm-team-txt">{html.escape(at)}</span>
-                </div>
-            </div>
-            <div class="dm-chips">{chips_html}</div>
-            <span class="dm-chevron" aria-hidden="true">›</span>
+    card_html = compact_html(f"""
+    <div class="dm-card dm-clickable" role="button" tabindex="0" title="Bấm trực tiếp vào trận đấu để xem chi tiết đầy đủ 6 tab thông số" style="border:{card_border};">
+        <div class="dm-time">
+            <span class="dm-time-pill" style="{pill_style}">{time_top}</span>
+            <span class="dm-time-sub">{html.escape(time_sub)}</span>
         </div>
-        """), unsafe_allow_html=True)
+        <div class="dm-match">
+            <div class="dm-team home">
+                <span class="dm-team-txt">{html.escape(ht)}</span>
+                {h_badge}
+            </div>
+            {center_html}
+            <div class="dm-team away">
+                {a_badge}
+                <span class="dm-team-txt">{html.escape(at)}</span>
+            </div>
+        </div>
+        <div class="dm-chips">{chips_html}</div>
+        <span class="dm-chevron" aria-hidden="true">›</span>
+    </div>
+    """)
 
-    with col_act:
-        if state == "in" and has_espn:
-            b_full, b_quick = st.columns([1.08, 0.92], gap="small", vertical_alignment="center")
-            b_full.button(
-                "🔴 Xem trận Live",
-                key=btn_key,
-                type="primary",
-                width="stretch",
-                on_click=_open_full_match_center_cb,
-                args=(m,),
-            )
-            b_quick.button(
-                "🔴 Đang xem" if is_viewing else "⚡ Xem nhanh",
-                key=f"{btn_key}_qk",
-                help="Mở khung xem nhanh trực tiếp ngay bên dưới",
-                width="stretch",
-                on_click=_open_inline_live_viewer,
-                args=(m,),
-            )
-        elif state == "pre":
-            b_full, b_ai = st.columns([1.22, 0.78], gap="small", vertical_alignment="center")
-            b_full.button(
-                "🏟️ Xem trận",
-                key=btn_key,
-                type="primary",
-                width="stretch",
-                on_click=_open_full_match_center_cb,
-                args=(m,),
-            )
-            b_ai.button(
-                "🔮 AI",
-                key=f"{btn_key}_ai",
-                help="Mở Trung tâm AI & Bộ quét kèo",
-                width="stretch",
-                on_click=_jump_to_prematch,
-                args=(m,),
-            )
-        else:
-            st.button(
-                "🏟️ Xem trận",
-                key=btn_key,
-                type="primary",
-                width="stretch",
-                on_click=_open_full_match_center_cb,
-                args=(m,),
-            )
+    if state == "in" and has_espn:
+        col_card, b_full, b_quick = st.columns([3.95, 1.05, 0.90], gap="small", vertical_alignment="center")
+        col_card.markdown(card_html, unsafe_allow_html=True)
+        b_full.button(
+            "🔴 Xem trận Live",
+            key=btn_key,
+            type="primary",
+            width="stretch",
+            on_click=_open_full_match_center_cb,
+            args=(m,),
+        )
+        b_quick.button(
+            "🔴 Đang xem" if is_viewing else "⚡ Xem nhanh",
+            key=f"{btn_key}_qk",
+            help="Mở khung xem nhanh trực tiếp ngay bên dưới",
+            width="stretch",
+            on_click=_open_inline_live_viewer,
+            args=(m,),
+        )
+    elif state == "pre":
+        col_card, b_full, b_ai = st.columns([3.95, 1.19, 0.76], gap="small", vertical_alignment="center")
+        col_card.markdown(card_html, unsafe_allow_html=True)
+        b_full.button(
+            "🏟️ Xem trận",
+            key=btn_key,
+            type="primary",
+            width="stretch",
+            on_click=_open_full_match_center_cb,
+            args=(m,),
+        )
+        b_ai.button(
+            "🔮 AI",
+            key=f"{btn_key}_ai",
+            help="Mở Trung tâm AI & Bộ quét kèo",
+            width="stretch",
+            on_click=_jump_to_prematch,
+            args=(m,),
+        )
+    else:
+        col_card, b_full = st.columns([3.95, 1.95], gap="small", vertical_alignment="center")
+        col_card.markdown(card_html, unsafe_allow_html=True)
+        b_full.button(
+            "🏟️ Xem trận",
+            key=btn_key,
+            type="primary",
+            width="stretch",
+            on_click=_open_full_match_center_cb,
+            args=(m,),
+        )
 
 
 @st.fragment
@@ -2316,19 +2315,55 @@ def _render_daily_schedule_fragment(fixtures: list[dict], updated_vn: str, ui_la
                 grouped.setdefault(str(m.get("league_code") or "OTHER"), []).append(m)
 
             ordered_codes = [c for c in _EXTENDED_LEAGUE_ORDER if c in grouped] + [c for c in grouped if c not in _EXTENDED_LEAGUE_ORDER]
+            show_all_key = f"daily_show_all_{sel_date}"
+            _PAGE_LIMIT = 24
+            paginate_day = (
+                len(day_matches) > _PAGE_LIMIT
+                and cur_lg == "ALL"
+                and not cur_q_low
+                and not bool(st.session_state.get(show_all_key))
+            )
+            rendered_cnt = 0
             for lg_code in ordered_codes:
+                if paginate_day and rendered_cnt >= _PAGE_LIMIT:
+                    break
                 items = grouped[lg_code]
                 items.sort(key=_sort_match_key)
+                if paginate_day:
+                    rem_slots = _PAGE_LIMIT - rendered_cnt
+                    items_to_show = items[:rem_slots]
+                else:
+                    items_to_show = items
                 comp_hdr = str(items[0].get("competition") or lg_code)
+                hdr_cnt_lbl = (
+                    f"{len(items_to_show)}/{len(items)} trận"
+                    if len(items_to_show) < len(items)
+                    else f"{len(items)} trận"
+                )
                 st.markdown(
                     f'<div style="display:flex;justify-content:space-between;align-items:center;margin:10px 0 6px;padding:5px 11px;border-radius:8px;'
                     f'background:rgba(15,23,42,0.85);border:1px solid rgba(148,163,184,0.14);">'
                     f'<span style="color:#E2E8F0;font-weight:800;font-size:12.5px;">{html.escape(comp_hdr)}</span>'
-                    f'<span style="color:#64748B;font-size:11px;font-weight:700;">{len(items)} trận</span></div>',
+                    f'<span style="color:#64748B;font-size:11px;font-weight:700;">{hdr_cnt_lbl}</span></div>',
                     unsafe_allow_html=True,
                 )
-                for m in items:
+                for m in items_to_show:
                     _render_match_row_card(m, now_ts, btn_key=_stable_btn_key(f"day_{sel_date}_{lg_code}", m), show_date_badge=False)
+                    rendered_cnt += 1
+
+            if paginate_day and rendered_cnt < len(day_matches):
+                hidden_cnt = len(day_matches) - rendered_cnt
+
+                def _expand_day_matches(k_flag: str):
+                    st.session_state[k_flag] = True
+
+                st.button(
+                    f"📋 Hiển thị thêm +{hidden_cnt} trận khác ({len(day_matches)} trận trong ngày)",
+                    key=f"btn_show_all_{sel_date}",
+                    width="stretch",
+                    on_click=_expand_day_matches,
+                    args=(show_all_key,),
+                )
 
         if cur_flt in ("all", "pre"):
             today_pre_left = [m for m in day_matches if m.get("state") == "pre"]

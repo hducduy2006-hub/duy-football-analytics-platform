@@ -23,6 +23,7 @@ sofascore_platform.db-wal
 sofascore_platform.db-shm
 server_logs/
 server_status.json
+static/avatars/
 .cache/
 .DS_Store
 Thumbs.db

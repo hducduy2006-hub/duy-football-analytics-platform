@@ -267,7 +267,7 @@ _ESPN_ROSTER_POS_CACHE: "OrderedDict[tuple[str, str], tuple[float, dict[str, str
 _ESPN_ROSTER_POS_TTL = 86400.0
 
 
-def fetch_espn_team_roster_positions(espn_slug: str, team_id: str, timeout: float = 2.5) -> dict[str, str]:
+def fetch_espn_team_roster_positions(espn_slug: str, team_id: str, timeout: float = 1.2) -> dict[str, str]:
     """Fetch & cache (24h) real playing positions for every squad member from ESPN Team Roster API."""
     slug = str(espn_slug or "").strip()
     tid = str(team_id or "").strip()

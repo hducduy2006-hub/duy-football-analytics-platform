@@ -18,6 +18,7 @@ import io
 import json
 import os
 import re
+import shutil
 import threading
 import time
 import unicodedata
@@ -29,12 +30,17 @@ from PIL import Image, ImageDraw
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PHOTO_DIR = os.path.join(BASE_DIR, "player_photos")
 AVATARS_WEBP_DIR = os.path.join(PHOTO_DIR, "avatars_webp")
+STATIC_AVATARS_DIR = os.path.join(BASE_DIR, "static", "avatars")
 LEGACY_INDEX_PATH = os.path.join(PHOTO_DIR, "photo_index.json")
 LIVE_CACHE_PATH = os.path.join(PHOTO_DIR, "live_avatar_cache.json")
 EA_FC_CACHE_PATH = os.path.join(BASE_DIR, "sample_data", "pro_analytics", "ea_fc_portraits_cache.json")
 
 os.makedirs(PHOTO_DIR, exist_ok=True)
 os.makedirs(AVATARS_WEBP_DIR, exist_ok=True)
+os.makedirs(STATIC_AVATARS_DIR, exist_ok=True)
+
+_STATIC_MIRRORED: set[str] = set()
+_STATIC_ENABLED_CACHE: bool | None = None
 
 AVATAR_CACHE_VERSION = 2
 EA_FC_API_URL = "https://drop-api.ea.com/rating/ea-sports-fc"
@@ -643,6 +649,7 @@ def _load_live_cache() -> dict:
     with _LOCK:
         if _LIVE_CACHE is not None:
             return _LIVE_CACHE
+        explicit_v1 = False
         if os.path.exists(LIVE_CACHE_PATH):
             try:
                 with open(LIVE_CACHE_PATH, "r", encoding="utf-8") as fh:
@@ -650,10 +657,12 @@ def _load_live_cache() -> dict:
                 if isinstance(d, dict) and d.get("__version__") == AVATAR_CACHE_VERSION:
                     _LIVE_CACHE = d
                     return d
+                if isinstance(d, dict) and d.get("__version__") == 1:
+                    explicit_v1 = True
             except Exception:
                 pass
-        # v1 or corrupt cache -> wipe old chin-cropped dark avatars once and initialize clean v2 map
-        _wipe_stale_v1_avatars()
+        if explicit_v1:
+            _wipe_stale_v1_avatars()
         _LIVE_CACHE = {"__version__": AVATAR_CACHE_VERSION}
         return _LIVE_CACHE
 
@@ -662,12 +671,18 @@ def _save_live_cache():
     with _LOCK:
         if _LIVE_CACHE is None:
             return
+        tmp_path = f"{LIVE_CACHE_PATH}.tmp.{os.getpid()}.{threading.get_ident()}"
         try:
             os.makedirs(os.path.dirname(LIVE_CACHE_PATH), exist_ok=True)
-            with open(LIVE_CACHE_PATH, "w", encoding="utf-8") as fh:
+            with open(tmp_path, "w", encoding="utf-8") as fh:
                 json.dump(_LIVE_CACHE, fh, ensure_ascii=False)
+            os.replace(tmp_path, LIVE_CACHE_PATH)
         except Exception:
-            pass
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError:
+                pass
 
 
 def _avatar_cache_key(player_name: str, team_name: str = "") -> str:
@@ -905,6 +920,100 @@ def prefetch_match_avatars_async(players_with_teams: list[tuple[str, str]], max_
         daemon=True,
         name="avatar-bench-bg",
     ).start()
+
+
+def _is_static_serving_enabled() -> bool:
+    global _STATIC_ENABLED_CACHE
+    if _STATIC_ENABLED_CACHE is not None:
+        return _STATIC_ENABLED_CACHE
+    try:
+        from streamlit import config as _st_cfg
+        val = bool(_st_cfg.get_option("server.enableStaticServing"))
+        _STATIC_ENABLED_CACHE = val
+        return val
+    except Exception:
+        return False
+
+
+def _mirror_to_static_url(fpath: str) -> str:
+    """Mirror a cached WebP portrait into static/avatars/ via 0-byte hardlink (fallback copy) and return relative URL."""
+    if not fpath:
+        return ""
+    fname = os.path.basename(fpath)
+    if not fname:
+        return ""
+    if fname in _STATIC_MIRRORED:
+        return f"app/static/avatars/{fname}"
+    dst = os.path.join(STATIC_AVATARS_DIR, fname)
+    try:
+        if not os.path.isfile(dst):
+            os.makedirs(STATIC_AVATARS_DIR, exist_ok=True)
+            try:
+                os.link(fpath, dst)
+            except OSError:
+                shutil.copyfile(fpath, dst)
+        with _LOCK:
+            _STATIC_MIRRORED.add(fname)
+        return f"app/static/avatars/{fname}"
+    except OSError:
+        return ""
+
+
+def get_player_avatar_url(player_name: str, team_name: str = "", allow_network: bool = True) -> str:
+    """Return lightweight HTTP static URL ('app/static/avatars/<file>.webp') when enableStaticServing is active,
+    avoiding ~6 KB inline base64 per player over WebSocket; falls back cleanly to data:image/webp;base64,..."""
+    if not player_name or str(player_name).strip().lower() in ("unknown", "none", "nan"):
+        return ""
+
+    if not _is_static_serving_enabled():
+        return get_player_avatar_b64(player_name, team_name=team_name, allow_network=allow_network)
+
+    ck = _avatar_cache_key(player_name, team_name)
+    live_cache = _load_live_cache()
+    with _LOCK:
+        rec = live_cache.get(ck)
+
+    if isinstance(rec, dict):
+        fn = rec.get("file")
+        if fn:
+            bname = os.path.basename(fn)
+            if bname in _STATIC_MIRRORED:
+                return f"app/static/avatars/{bname}"
+            fpath = os.path.join(AVATARS_WEBP_DIR, bname)
+            if os.path.isfile(fpath):
+                s_url = _mirror_to_static_url(fpath)
+                if s_url:
+                    return s_url
+        elif rec.get("miss_ts") and (time.time() - float(rec["miss_ts"])) < NEGATIVE_RETRY_TTL:
+            return ""
+
+    slug_part = re.sub(r"[^a-z0-9_]", "", norm_name(player_name).replace(" ", "_"))[:32] or "player"
+    h6 = hashlib.md5(ck.encode("utf-8")).hexdigest()[:8]
+    out_fn = f"{slug_part}_{h6}.webp"
+    out_path = os.path.join(AVATARS_WEBP_DIR, out_fn)
+    if os.path.isfile(out_path):
+        with _LOCK:
+            live_cache[ck] = {"file": out_fn, "source": "disk"}
+        _save_live_cache()
+        s_url = _mirror_to_static_url(out_path)
+        if s_url:
+            return s_url
+
+    uri, dirty = _resolve_and_store_single(player_name, team_name=team_name, allow_network=allow_network)
+    if dirty:
+        _save_live_cache()
+    if not uri:
+        return ""
+
+    with _LOCK:
+        rec2 = live_cache.get(ck)
+        fn2 = rec2.get("file") if isinstance(rec2, dict) else ""
+    target_fp = os.path.join(AVATARS_WEBP_DIR, os.path.basename(fn2)) if fn2 else out_path
+    if os.path.isfile(target_fp):
+        s_url = _mirror_to_static_url(target_fp)
+        if s_url:
+            return s_url
+    return uri
 
 
 def get_player_avatar_b64(player_name: str, team_name: str = "", allow_network: bool = True) -> str:

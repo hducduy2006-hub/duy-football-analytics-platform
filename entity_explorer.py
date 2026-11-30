@@ -16,7 +16,7 @@ import pyarrow.parquet as _pq
 import plotly.graph_objects as go
 import streamlit as st
 
-from player_avatar_store import get_player_avatar_b64, make_broadcast_bust_svg
+from player_avatar_store import get_player_avatar_url, make_broadcast_bust_svg
 from prematch_research import (
     compact_html,
     dixon_coles_matrix,
@@ -128,7 +128,7 @@ def _team_crest_img_html(team_name: str, size: int = 28) -> str:
 def _player_portrait_html(name: str, club: str, size: int = 56, allow_network: bool = False) -> str:
     uri = ""
     try:
-        uri = get_player_avatar_b64(name, team_name=club, allow_network=allow_network)
+        uri = get_player_avatar_url(name, team_name=club, allow_network=allow_network)
     except Exception:
         uri = ""
     if uri:
